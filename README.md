@@ -96,7 +96,7 @@ omarchy plugin add https://github.com/yaeloss/omapgp.git --enable
 ```
 
 Review the source before enabling: Omarchy plugins run unsandboxed inside the
-shared shell. Installation needs no `sudo` and the plugin does not add a system
+shared shell. Installation needs no root privileges and the plugin does not add a system
 service or modify your Hyprland configuration. The optional keybinding below is
 a manual change.
 

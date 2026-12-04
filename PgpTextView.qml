@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls as Controls
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BorderSurface {
@@ -13,8 +14,8 @@ BorderSurface {
   signal copySelectionRequested(string text)
 
   function clear() { text = "" }
-  color: Style.controlFill(false, false, Color.popups.text, Color.accent)
-  borderSpec: Border.controlSpec("normal", Color.popups.text, Color.accent)
+  color: Style.controlFill(false, false, Commons.Color.popups.text, Commons.Color.accent)
+  borderSpec: Border.controlSpec("normal", Commons.Color.popups.text, Commons.Color.accent)
   radius: Style.cornerRadius
   clip: true
 
@@ -33,9 +34,9 @@ BorderSurface {
       selectByMouse: root.selectable
       persistentSelection: root.selectable
       wrapMode: TextEdit.Wrap
-      color: Color.popups.text
-      selectionColor: Style.selectionFillFor(Color.popups.text, Color.accent)
-      selectedTextColor: Color.popups.text
+      color: Commons.Color.popups.text
+      selectionColor: Style.selectionFillFor(Commons.Color.popups.text, Commons.Color.accent)
+      selectedTextColor: Commons.Color.popups.text
       font.family: root.fontFamily
       font.pixelSize: Style.font.body
       leftPadding: Style.spacing.controlPaddingX

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -90,8 +91,8 @@ Panel {
     ? "The GnuPG home folder setting must be an absolute path, for example ~/.gnupg." : ""
   readonly property int copyClearSeconds: Math.max(0, Number(root.setting("copyClearSeconds", 45)) || 0)
   readonly property bool busy: gpg.running || keyList.running
-  readonly property color fg: Color.popups.text
-  readonly property color dim: Qt.darker(Color.popups.text, 1.45)
+  readonly property color fg: Commons.Color.popups.text
+  readonly property color dim: Qt.darker(Commons.Color.popups.text, 1.45)
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
   Component.onCompleted: _ready = true
@@ -737,7 +738,7 @@ Panel {
   component Message: Text {
     property string tone: "info"
     textFormat: Text.PlainText
-    color: tone === "bad" ? Color.urgent : (tone === "good" ? Color.accent : root.fg)
+    color: tone === "bad" ? Commons.Color.urgent : (tone === "good" ? Commons.Color.accent : root.fg)
     font.family: root.fontFamily
     font.pixelSize: Style.font.body
     wrapMode: Text.Wrap
@@ -1203,7 +1204,7 @@ Panel {
               implicitHeight: verifyCol.implicitHeight + Style.spacing.lg * 2
               radius: Style.cornerRadius
               color: "transparent"
-              borderSpec: Border.controlSpec("focus", root.fg, Color.accent)
+              borderSpec: Border.controlSpec("focus", root.fg, Commons.Color.accent)
 
               Column {
                 id: verifyCol
@@ -1344,8 +1345,8 @@ Panel {
                 width: keyView.width
                 implicitHeight: keyCol.implicitHeight + Style.spacing.lg * 2
                 radius: Style.cornerRadius
-                color: Style.controlFill(false, false, root.fg, Color.accent)
-                borderSpec: Border.controlSpec("normal", root.fg, Color.accent)
+                color: Style.controlFill(false, false, root.fg, Commons.Color.accent)
+                borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
 
                 Column {
                   id: keyCol
