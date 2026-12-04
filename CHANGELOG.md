@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.1.5
+
+omaPGP 0.1.5 hardens GnuPG status and clipboard cleanup bounds, fixes several
+key-parsing and UI edge cases, and expands keyring management in the Keys tab.
+
+### What changed
+
+- **Worker and clipboard hardening.** Bounded total GnuPG status-pipe volume
+  (`128 KiB`) in both the worker and QML receiver, flushed unterminated final
+  status lines, validated `--homedir` in the worker, and stopped timed-out
+  processes cleanly. Clipboard auto-clear now uses absolute paths, a 3-second
+  timeout, and `--type text`, and encrypted output selections route through the
+  same UTF-8 guarded clipboard path.
+- **Key parsing and errors.** Fixed `IMPORT_RES` field indexing so failed secret
+  key imports are reported accurately. Excluded offline/stub signing keys from
+  “Sign as”, labeled disabled and invalid keys accurately, recognized
+  exportable and flagged local certifications, avoided false truncation warnings
+  on expected `NO_PUBKEY`/`BADSIG` exits, and reused specific `libgpg-error`
+  messages (bad passphrase, cancelled pinentry, disconnected security key)
+  across decrypt, sign, and import.
+- **Keys tab and panel UX.** Added a one-click **Copy full fingerprint** button,
+  key search/filter for larger keyrings, multi-UID display and identity/certifier
+  selection in Verify, key expiry and signature dates, recipient hints when no
+  secret key can decrypt a message, a **Cancel** button while working, a
+  **Clear** button for key imports, and a notice when large keyrings skip
+  signature checks.
+- **Omarchy integration.** Fixed the personal encryption key dropdown staying
+  synced after key changes, preserved plain `Tab` for form focus (`Ctrl+Tab`
+  switches bar panels), used `KeyboardPanel.yielding` during pinentry, and
+  lazy-loaded the panel on first open.
+
+### Update on Omarchy
+
+```sh
+omarchy plugin update io.github.yaeloss.omapgp
+```
+
+Automated portable, worker, GnuPG integration, QML, and offscreen UI tests
+passed. Live Wayland pinentry focus with `yielding`, `Tab` traversal, and
+real clipboard expiry still warrant manual desktop checks.
+
 ## 0.1.4
 
 omaPGP 0.1.4 improves copying and pasting PGP messages, makes contact

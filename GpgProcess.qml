@@ -45,8 +45,17 @@ Item {
     if (!failure) {
       try {
         var parsed = JSON.parse(run.output.text)
+        var statusBytes = 0
+        if (Array.isArray(parsed.statusLines)) {
+          for (var i = 0; i < parsed.statusLines.length; i++) {
+            if (typeof parsed.statusLines[i] !== "string") { statusBytes = Model.MAX_STATUS_BYTES + 1; break }
+            statusBytes += parsed.statusLines[i].length + 1
+            if (statusBytes > Model.MAX_STATUS_BYTES) break
+          }
+        }
         if (typeof parsed.stdout === "string" && parsed.stdout.length <= Model.MAX_OUTPUT_BYTES &&
-            Array.isArray(parsed.statusLines) && typeof parsed.exitCode === "number") {
+            Array.isArray(parsed.statusLines) && statusBytes <= Model.MAX_STATUS_BYTES &&
+            typeof parsed.exitCode === "number") {
           result = { exitCode: parsed.exitCode, stdout: parsed.stdout,
             status: Model.parseStatus(parsed.statusLines), errorCode: parsed.errorCode || "" }
         }
@@ -58,6 +67,7 @@ Item {
     _callback = null
     _active = null
     run.payload = ""
+    if (failure) run.running = false
     run.destroy()
     if (cb) cb(result)
   }

@@ -6,6 +6,7 @@ Item {
   property var owner: null
   property var bar: null
   property bool open: false
+  property bool yielding: false
   property var focusTarget: null
   property int contentWidth: 560
   property int contentHeight: 600

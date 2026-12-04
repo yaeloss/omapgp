@@ -56,8 +56,33 @@ Panel {
   property string importMessage: ""
   property bool importOk: false
   property string keysNotice: ""
+  property bool keysCertFallback: false
+  property string keySearchQuery: ""
   property var verifyTarget: null
+  property string verifyUid: ""
+  property string certifierFingerprint: ""
   readonly property string fingerprintCheck: verifyTarget ? Model.compareFingerprint(verifyInput.text, verifyTarget.fingerprint) : "empty"
+  readonly property var verifyTargetUids: {
+    if (!verifyTarget) return []
+    var uids = verifyTarget.uids || []
+    var active = uids.filter(function(u) { return u.validity !== "e" })
+    return active.length > 0 ? active : uids
+  }
+  readonly property var filteredKeys: {
+    var q = String(keySearchQuery || "").trim().toLowerCase()
+    if (!q) return root.keys
+    var compact = q.replace(/\s+/g, "")
+    return root.keys.filter(function(key) {
+      if (Model.keyLabel(key).toLowerCase().indexOf(q) !== -1) return true
+      if (key.displayUid && key.displayUid.toLowerCase().indexOf(q) !== -1) return true
+      if (key.fingerprint && key.fingerprint.toLowerCase().indexOf(compact) !== -1) return true
+      var uids = key.uids || []
+      for (var i = 0; i < uids.length; i++) {
+        if ((uids[i].displayText || uids[i].text || "").toLowerCase().indexOf(q) !== -1) return true
+      }
+      return false
+    })
+  }
 
   readonly property string homedir: Model.expandHome(root.setting("gnupgHome", ""), Quickshell.env("HOME") || "")
   // A relative folder would land inside the shell's working directory.
@@ -76,7 +101,28 @@ Panel {
   onSelfKeyFingerprintChanged: invalidateWrite()
   onAllowUnverifiedChanged: invalidateWrite()
   onKeysChanged: invalidateWrite()
-  onVerifyTargetChanged: if (verifyInput) verifyInput.clear()
+  onSelfKeyChanged: if (selfKeyPicker) selfKeyPicker.value = root.selfKey ? root.selfKey.fingerprint : ""
+  onCertKeysChanged: {
+    if (certifierFingerprint && !Model.findKey(certKeys, certifierFingerprint)) certifierFingerprint = ""
+    if (certifierPicker) certifierPicker.value = root.activeCertifier ? root.activeCertifier.fingerprint : ""
+  }
+  onVerifyTargetChanged: {
+    if (verifyInput) verifyInput.clear()
+    if (verifyTarget) {
+      var uids = root.verifyTargetUids
+      var firstUnverified = null
+      for (var i = 0; i < uids.length; i++) {
+        if (!uids[i].verified) { firstUnverified = uids[i]; break }
+      }
+      verifyUid = firstUnverified ? firstUnverified.text : (uids.length > 0 ? uids[0].text : (verifyTarget.uid || ""))
+      certifierFingerprint = (Model.findKey(certKeys, signer) || certKeys[0] || { fingerprint: "" }).fingerprint
+    } else {
+      verifyUid = ""
+      certifierFingerprint = ""
+    }
+    if (verifyUidPicker) verifyUidPicker.value = verifyUid
+    if (certifierPicker) certifierPicker.value = certifierFingerprint
+  }
   onHomedirChanged: {
     if (!_ready) return
     wipe()
@@ -89,6 +135,7 @@ Panel {
   readonly property var encryptKeys: Model.encryptionKeys(root.keys)
   readonly property var signKeys: Model.signingKeys(root.keys)
   readonly property var certKeys: Model.certificationKeys(root.keys)
+  readonly property var activeCertifier: Model.findKey(root.certKeys, root.certifierFingerprint) || Model.findKey(root.certKeys, root.signer) || (root.certKeys.length > 0 ? root.certKeys[0] : null)
   readonly property var selfKeys: Model.personalEncryptionKeys(root.keys)
   readonly property var selfKey: {
     if (root.selfKeyFingerprint) return Model.findKey(root.selfKeys, root.selfKeyFingerprint)
@@ -160,6 +207,9 @@ Panel {
     allowUnverified = false
     importMessage = ""
     keysNotice = ""
+    keysCertFallback = false
+    keySearchQuery = ""
+    if (keySearchInput) keySearchInput.clear()
     verifyTarget = null
     mode = "read"
   }
@@ -179,6 +229,7 @@ Panel {
     writeOutputKind = ""
     writeError = ""
     writeOutputSensitive = false
+    copyNotice = ""
     if (writeOutputArea) writeOutputArea.clear()
   }
 
@@ -187,6 +238,14 @@ Panel {
     _actionKind = ""
     gpg.cancel()
     pinentryActive = false
+  }
+
+  function cancelBusy() {
+    cancelAction()
+    if (keyList.running) {
+      _keyEpoch++
+      keyList.cancel()
+    }
   }
 
   function invalidateRead() {
@@ -235,6 +294,7 @@ Panel {
     var epoch = ++_keyEpoch
     root.keys = []
     root.keysLoaded = false
+    root.keysCertFallback = false
     var pub = ""
     var steps = []
     steps.push({ args: Model.listKeysArgs(root.homedir, false, true),
@@ -257,6 +317,7 @@ Panel {
       keyList.start(step.args, null, function(r) {
         if (epoch !== root._keyEpoch || !root.opened) return
         if (step.fallbackArgs && (r.errorCode === "output-limit" || r.errorCode === "timeout")) {
+          root.keysCertFallback = true
           step.args = step.fallbackArgs
           step.fallbackArgs = null
           i--
@@ -361,6 +422,7 @@ Panel {
   function signOnly() {
     if (busy) return
     clearWriteResult()
+    if (!keysLoaded) { writeError = "Load the keyring before signing."; return }
     if (writeInput.text === "") { writeError = "Write a message first."; return }
     if (!signer) { writeError = "Choose a key under “Sign as” first."; return }
     var request = { revision: _writeRevision, signer: signer }
@@ -395,7 +457,7 @@ Panel {
       var s = Model.importSummary(r.status)
       root.importOk = s.ok && r.exitCode === 0
       root.importMessage = s.message
-      if (s.ok) importInput.clear()
+      if (root.importOk) importInput.clear()
       root.refreshKeys()
     })
   }
@@ -414,6 +476,14 @@ Panel {
     })
   }
 
+  function copyFingerprint(key) {
+    if (!key || !key.fingerprint) return
+    keysNotice = ""
+    copyNotice = ""
+    if (!clipboard.copy(Model.formatFingerprint(key.fingerprint), false, "Copied the fingerprint for " + Model.keyLabel(key) + "."))
+      copyNotice = "Another clipboard operation is still finishing. Try again in a moment."
+  }
+
   function startVerification(key) {
     keysNotice = ""
     verifyTarget = key
@@ -424,11 +494,14 @@ Panel {
   }
 
   function verifyKey(key) {
-    if (busy || !key || !key.uid || certKeys.length === 0) return
+    var targetUid = (typeof verifyUid === "string" && verifyUid !== "") ? verifyUid : (key ? key.uid : "")
+    if (busy || !key || !targetUid || certKeys.length === 0) return
     if (fingerprintCheck !== "empty" && fingerprintCheck !== "match") return
     keysNotice = ""
-    var certKey = Model.findKey(certKeys, signer) || certKeys[0]
-    var args = Model.lsignArgs(root.homedir, key.fingerprint, certKey.fingerprint, key.uid)
+    var chosen = typeof certifierFingerprint === "string" ? certifierFingerprint : ""
+    var certKey = Model.findKey(certKeys, chosen) || Model.findKey(certKeys, signer) || certKeys[0]
+    var targetDisplayUid = targetUid === key.uid && key.displayUid ? key.displayUid : Model.displayIdentity(targetUid)
+    var args = Model.lsignArgs(root.homedir, key.fingerprint, certKey.fingerprint, targetUid)
     if (!args) { keysNotice = "GnuPG cannot use this contact’s identity for verification."; return }
     runGpg(args, null, function(r) {
       if (r.exitCode !== 0 || r.errorCode) {
@@ -438,9 +511,9 @@ Panel {
       }
       root.refreshKeys(function(loaded) {
         var refreshedKey = loaded ? Model.findKey(root.keys, key.fingerprint) : null
-        if (Model.isVerifiedUid(refreshedKey, key.uid)) {
+        if (Model.isVerifiedUid(refreshedKey, targetUid)) {
           root.verifyTarget = null
-          root.keysNotice = key.displayUid + " is now marked as verified on this computer."
+          root.keysNotice = targetDisplayUid + " is now marked as verified on this computer."
         } else {
           root.keysNotice = "Could not confirm that this identity was verified."
         }
@@ -467,6 +540,15 @@ Panel {
     var copied = writeOutputSensitive
       ? clipboard.copy(writeOutput, true, copyTimeoutNotice("Copied the signed message."))
       : clipboard.copy(writeOutput, false, "Copied the encrypted message.")
+    if (!copied) copyNotice = "Another clipboard operation is still finishing. Try again in a moment."
+  }
+
+  function copyWriteSelection(text) {
+    if (text === "") return
+    copyNotice = ""
+    var copied = writeOutputSensitive
+      ? clipboard.copy(text, true, copyTimeoutNotice("Copied the selection."))
+      : clipboard.copy(text, false, "Copied the selection.")
     if (!copied) copyNotice = "Another clipboard operation is still finishing. Try again in a moment."
   }
 
@@ -619,6 +701,7 @@ Panel {
       id: clearTimer
       repeat: false
       onTriggered: {
+        if (clearProc.running) clearProc.running = false
         clearProc.hash = clipboard.pendingHash
         clipboard.pendingHash = ""
         clearProc.stdinEnabled = true
@@ -629,8 +712,10 @@ Panel {
     // Compares hashes so a clipboard the user has since replaced is left alone.
     Process {
       id: clearProc
+      objectName: "pgpClipboardClearer"
       property string hash: ""
-      command: ["sh", "-c", "read -r want; have=$(wl-paste --no-newline 2>/dev/null | md5sum | cut -d' ' -f1); [ \"$have\" = \"$want\" ] && wl-copy --clear; exit 0"]
+      command: ["/usr/bin/bash", "-o", "pipefail", "-c",
+                "IFS= read -r want && have=$(/usr/bin/timeout 3 /usr/bin/wl-paste --type text --no-newline 2>/dev/null | /usr/bin/md5sum) && [[ ${have%% *} == \"$want\" ]] && /usr/bin/wl-copy --clear; exit 0"]
       onStarted: {
         write(hash + "\n")
         hash = ""
@@ -672,27 +757,29 @@ Panel {
     anchorItem: root.anchorItem
     owner: root.hostWidget || root
     bar: root.bar
-    open: root.opened && !root.pinentryActive
+    open: root.opened
+    yielding: root.pinentryActive
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(560))
     contentHeight: panel.fittedContentHeight(content.implicitHeight)
 
-    onOpenChanged: if (open) Qt.callLater(root.focusMode)
+    onOpenChanged: if (open && !yielding) Qt.callLater(root.focusMode)
+    onYieldingChanged: if (!yielding && open) Qt.callLater(root.focusMode)
 
     Item {
       id: keyCatcher
       anchors.fill: parent
       focus: true
 
-      // PanelKeyCatcher would own these keys, but the editors need Tab, arrows
-      // and Shift-selection for editing, so the panel keeps its own catcher and
-      // mirrors the signals it would otherwise get.
+      // PanelKeyCatcher would own these keys, but the editors and buttons need
+      // Tab, arrows and Shift-selection for form navigation and editing.
+      // Ctrl+Tab switches to the adjacent bar panel.
       Keys.onPressed: function(event) {
         if (event.key === Qt.Key_Escape) {
           if (root.verifyTarget) root.verifyTarget = null
           else root.close()
           event.accepted = true
-        } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+        } else if ((event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) && (event.modifiers & Qt.ControlModifier)) {
           var forward = event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier)
           root.switchPanel(forward ? 1 : -1)
           event.accepted = true
@@ -740,8 +827,27 @@ Panel {
                 font.bold: true
               }
 
-              Caption {
-                text: root.busy ? "Working…" : "Local only · " + (root.homedir || "~/.gnupg")
+              Row {
+                spacing: Style.spacing.sm
+
+                Caption {
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.busy ? "Working…" : "Local only · " + (root.homedir || "~/.gnupg")
+                }
+
+                Button {
+                  objectName: "pgpCancelBusy"
+                  visible: root.busy
+                  text: "Cancel"
+                  bordered: true
+                  focusable: true
+                  fontFamily: root.fontFamily
+                  foreground: root.fg
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.spacing.xxs
+                  horizontalPadding: Style.spacing.sm
+                  onClicked: root.cancelBusy()
+                }
               }
             }
 
@@ -773,6 +879,7 @@ Panel {
             PgpTextArea {
               id: readInput
               objectName: "pgpReadInput"
+              fontFamily: root.fontFamily
               enabled: !root.busy
               width: parent.width
               height: Style.space(140)
@@ -802,6 +909,12 @@ Panel {
             }
 
             Message { width: parent.width; tone: "bad"; text: root.readError }
+
+            Caption {
+              width: parent.width
+              visible: root.readSummary !== null && root.readSummary.noSecretKey && root.readSummary.recipients.length > 0
+              text: root.readSummary ? "Encrypted to: " + Model.recipientSummary(root.readSummary.recipients, root.keys) : ""
+            }
 
             Repeater {
               model: root.readSummary ? root.readSummary.warnings : []
@@ -833,11 +946,20 @@ Panel {
 
               Repeater {
                 model: root.readSummary ? root.readSummary.signatures : []
-                delegate: Message {
+                delegate: Column {
                   required property var modelData
                   width: parent.width
-                  tone: Model.signatureTone(modelData, root.keys)
-                  text: (tone === "good" ? "✓  " : (tone === "bad" ? "✗  " : "!  ")) + Model.signatureText(modelData, root.keys)
+                  spacing: Style.spacing.xxs
+                  Message {
+                    width: parent.width
+                    tone: Model.signatureTone(modelData, root.keys)
+                    text: (tone === "good" ? "✓  " : (tone === "bad" ? "✗  " : "!  ")) + Model.signatureText(modelData, root.keys)
+                  }
+                  Caption {
+                    width: parent.width
+                    visible: text !== ""
+                    text: Model.signatureMeta(modelData)
+                  }
                 }
               }
 
@@ -852,6 +974,7 @@ Panel {
             PgpTextView {
               id: readOutput
               objectName: "pgpReadOutput"
+              fontFamily: root.fontFamily
               width: parent.width
               height: Style.space(140)
               visible: root.readPlaintext !== ""
@@ -919,6 +1042,7 @@ Panel {
             }
 
             Dropdown {
+              id: selfKeyPicker
               objectName: "pgpSelfKeyPicker"
               enabled: !root.busy
               visible: root.keysLoaded && root.encryptToSelf && root.selfKeys.length > 0 &&
@@ -966,6 +1090,7 @@ Panel {
             PgpTextArea {
               id: writeInput
               objectName: "pgpWriteInput"
+              fontFamily: root.fontFamily
               onCopyRequested: function(text, cut, completed) { root.copyEditorText(text, cut, completed) }
               onCopyWithoutSelectionRequested: root.copyActiveOutput(false)
               enabled: !root.busy
@@ -1016,16 +1141,18 @@ Panel {
               onClicked: root.copyWriteOutput()
             }
 
-            Caption { width: parent.width; text: root.copyNotice }
+            Caption { width: parent.width; visible: text !== ""; text: root.copyNotice }
 
             PgpTextView {
               id: writeOutputArea
               objectName: "pgpWriteOutput"
+              fontFamily: root.fontFamily
               width: parent.width
               height: Style.space(120)
               visible: root.writeOutput !== ""
               selectable: !root.writeOutputSensitive
               onCopyAllRequested: root.copyWriteOutput()
+              onCopySelectionRequested: function(text) { root.copyWriteSelection(text) }
             }
           }
 
@@ -1040,6 +1167,12 @@ Panel {
 
             Caption {
               width: parent.width
+              visible: root.keysCertFallback
+              text: "Keyring is large; local certifications could not be loaded."
+            }
+
+            Caption {
+              width: parent.width
               visible: root.keysLoaded && root.keys.length === 0
               text: "No keys yet. Paste a public key below to import it, or import your own key pair."
             }
@@ -1047,9 +1180,20 @@ Panel {
             Caption {
               width: parent.width
               visible: root.verifyTarget === null && root.keys.some(function(key) {
-                return !key.hasSecret && !key.verified && key.usable && key.uid !== ""
+                return !key.hasSecret && key.usable && ((key.uids && key.uids.some(function(u) { return !u.verified && u.validity !== "e" })) || (!key.verified && key.uid !== ""))
               })
               text: "Select Verify beside a contact to compare their full fingerprint."
+            }
+
+            TextField {
+              id: keySearchInput
+              objectName: "pgpKeySearch"
+              width: parent.width
+              visible: root.verifyTarget === null && root.keys.length > 3
+              placeholderText: "Filter keys by name, email, or fingerprint…"
+              foreground: root.fg
+              font.family: root.fontFamily
+              onTextChanged: root.keySearchQuery = text
             }
 
             BorderSurface {
@@ -1070,12 +1214,28 @@ Panel {
                 Text {
                   width: parent.width
                   textFormat: Text.PlainText
-                  text: root.verifyTarget ? "Verify " + root.verifyTarget.displayUid : ""
+                  text: root.verifyTarget ? "Verify " + (root.verifyUid ? Model.displayIdentity(root.verifyUid) : root.verifyTarget.displayUid) : ""
                   wrapMode: Text.Wrap
                   color: root.fg
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.heading
                   font.bold: true
+                }
+
+                Dropdown {
+                  id: verifyUidPicker
+                  objectName: "pgpVerifyUidPicker"
+                  enabled: !root.busy
+                  visible: root.verifyTargetUids.length > 1
+                  width: parent.width
+                  label: "Identity to verify"
+                  fontFamily: root.fontFamily
+                  value: root.verifyUid
+                  options: root.verifyTargetUids.map(function(u) {
+                    var status = u.verified ? " (verified)" : ""
+                    return { value: u.text, label: (u.displayText || Model.displayIdentity(u.text)) + status }
+                  })
+                  onChanged: function(value) { root.verifyUid = value }
                 }
 
                 Message {
@@ -1122,11 +1282,28 @@ Panel {
                   }
                 }
 
+                Dropdown {
+                  id: certifierPicker
+                  objectName: "pgpCertifierPicker"
+                  enabled: !root.busy
+                  visible: root.certKeys.length > 1
+                  width: parent.width
+                  label: "Certify with"
+                  fontFamily: root.fontFamily
+                  value: root.activeCertifier ? root.activeCertifier.fingerprint : ""
+                  options: root.certKeys.map(function(key) {
+                    return { value: key.fingerprint, label: Model.keyLabel(key) + " · " + Model.shortFingerprint(key.fingerprint) }
+                  })
+                  onChanged: function(value) { root.certifierFingerprint = value }
+                }
+
                 Caption {
                   width: parent.width
                   text: root.keysLoaded && root.certKeys.length === 0
                     ? "To save verification, import your own private primary key or connect the security key that holds it."
-                    : "Confirm only if the full fingerprint matches. Verification is saved in your local keyring."
+                    : (root.activeCertifier && root.certKeys.length === 1
+                       ? "Confirm only if the full fingerprint matches. Certified with " + Model.keyLabel(root.activeCertifier) + " in your local keyring."
+                       : "Confirm only if the full fingerprint matches. Verification is saved in your local keyring.")
                 }
 
                 Row {
@@ -1145,6 +1322,12 @@ Panel {
               }
             }
 
+            Caption {
+              width: parent.width
+              visible: root.verifyTarget === null && root.keys.length > 0 && root.filteredKeys.length === 0
+              text: "No keys match your filter."
+            }
+
             ListView {
               id: keyView
               width: parent.width
@@ -1152,8 +1335,8 @@ Panel {
               clip: true
               spacing: Style.spacing.sm
               boundsBehavior: Flickable.StopAtBounds
-              model: root.keys
-              visible: root.keys.length > 0 && root.verifyTarget === null
+              model: root.filteredKeys
+              visible: root.filteredKeys.length > 0 && root.verifyTarget === null
 
               delegate: BorderSurface {
                 id: keyRow
@@ -1188,10 +1371,26 @@ Panel {
                     width: parent.width
                     text: [
                       keyRow.modelData.hasSecret ? "your key" : "public key",
-                      !keyRow.modelData.usable ? Model.validityLabel(keyRow.modelData.validity)
+                      !keyRow.modelData.usable ? Model.keyVerificationLabel(keyRow.modelData)
                         : keyRow.modelData.hasSecret ? "" : Model.keyVerificationLabel(keyRow.modelData),
+                      !keyRow.modelData.expired ? Model.keyExpiryLabel(keyRow.modelData) : "",
                       keyRow.modelData.canEncrypt ? "" : "can't encrypt"
                     ].filter(function(s) { return s !== "" }).join(" · ")
+                  }
+
+                  Caption {
+                    width: parent.width
+                    visible: text !== ""
+                    text: {
+                      var uids = keyRow.modelData.uids || []
+                      if (uids.length <= 1) return ""
+                      var extras = []
+                      for (var i = 0; i < uids.length; i++) {
+                        if (uids[i].text === keyRow.modelData.uid) continue
+                        extras.push((uids[i].displayText || Model.displayIdentity(uids[i].text)) + (uids[i].verified ? " (verified)" : ""))
+                      }
+                      return extras.length > 0 ? "Also: " + extras.join(", ") : ""
+                    }
                   }
 
                   Caption {
@@ -1208,10 +1407,18 @@ Panel {
                   spacing: Style.spacing.sm
 
                   ActionButton {
-                    visible: !keyRow.modelData.hasSecret && !keyRow.modelData.verified && keyRow.modelData.usable && keyRow.modelData.uid !== ""
+                    visible: !keyRow.modelData.hasSecret && keyRow.modelData.usable &&
+                             ((keyRow.modelData.uids && keyRow.modelData.uids.some(function(u) { return !u.verified && u.validity !== "e" })) ||
+                              (!keyRow.modelData.verified && keyRow.modelData.uid !== ""))
                     text: "Verify…"
                     tooltipText: "Compare the full fingerprint with this contact"
                     onClicked: root.startVerification(keyRow.modelData)
+                  }
+                  ActionButton {
+                    objectName: "pgpCopyFingerprint"
+                    iconText: "󰈷"
+                    tooltipText: "Copy full fingerprint"
+                    onClicked: root.copyFingerprint(keyRow.modelData)
                   }
                   ActionButton {
                     iconText: "󰆏"
@@ -1236,6 +1443,7 @@ Panel {
 
             PgpTextArea {
               id: importInput
+              fontFamily: root.fontFamily
               onCopyRequested: function(text, cut, completed) { root.copyEditorText(text, cut, completed) }
               enabled: !root.busy
               width: parent.width
@@ -1257,6 +1465,10 @@ Panel {
                 onClicked: importInput.pasteClipboard()
               }
               ActionButton {
+                text: "Clear"
+                onClicked: { importInput.clear(); root.importMessage = ""; importInput.focusEditor() }
+              }
+              ActionButton {
                 text: "Refresh"
                 onClicked: root.refreshKeys()
               }
@@ -1273,7 +1485,7 @@ Panel {
               text: "GnuPG keeps any existing key passphrase protection and asks for it in its own window. Importing an unprotected key does not add a passphrase."
             }
 
-            Caption { width: parent.width; text: root.copyNotice }
+            Caption { width: parent.width; visible: text !== ""; text: root.copyNotice }
           }
         }
       }

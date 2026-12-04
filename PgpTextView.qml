@@ -8,7 +8,9 @@ BorderSurface {
   id: root
   property string text: ""
   property bool selectable: false
+  property string fontFamily: Style.font.family
   signal copyAllRequested()
+  signal copySelectionRequested(string text)
 
   function clear() { text = "" }
   color: Style.controlFill(false, false, Color.popups.text, Color.accent)
@@ -34,7 +36,7 @@ BorderSurface {
       color: Color.popups.text
       selectionColor: Style.selectionFillFor(Color.popups.text, Color.accent)
       selectedTextColor: Color.popups.text
-      font.family: Style.font.family
+      font.family: root.fontFamily
       font.pixelSize: Style.font.body
       leftPadding: Style.spacing.controlPaddingX
       rightPadding: Style.spacing.controlPaddingX
@@ -46,15 +48,18 @@ BorderSurface {
         Controls.MenuItem {
           text: "Copy"
           enabled: area.selectedText !== ""
-          onTriggered: area.copy()
+          onTriggered: root.copySelectionRequested(area.selectedText)
         }
         Controls.MenuItem { text: "Copy all"; onTriggered: root.copyAllRequested() }
         Controls.MenuItem { text: "Select all"; onTriggered: area.selectAll() }
       }
 
       Keys.onPressed: function(event) {
-        if (event.matches(StandardKey.Copy) && area.selectedText === "") {
-          if (!event.isAutoRepeat) root.copyAllRequested()
+        if (event.matches(StandardKey.Copy)) {
+          if (!event.isAutoRepeat) {
+            if (area.selectedText !== "") root.copySelectionRequested(area.selectedText)
+            else root.copyAllRequested()
+          }
           event.accepted = true
         }
       }

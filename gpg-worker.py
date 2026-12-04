@@ -16,6 +16,7 @@ import time
 MAX_INPUT = 64 * 1024
 MAX_OUTPUT = 256 * 1024
 MAX_STDERR = 128 * 1024
+MAX_STATUS = 128 * 1024
 MAX_LINE = 16 * 1024
 TIMEOUT = 120
 MEMORY_LIMIT = 256 * 1024 * 1024
@@ -98,6 +99,7 @@ def run(command, payload, deadline, output_limit=MAX_OUTPUT, progress=None, stat
     output, pending = bytearray(), bytearray()
     status = []
     stderr_size = 0
+    status_size = 0
     sent = 0
     status_stream = None
 
@@ -110,9 +112,12 @@ def run(command, payload, deadline, output_limit=MAX_OUTPUT, progress=None, stat
             progress()
 
     def collect(pipe, chunk, machine):
-        nonlocal stderr_size, pending
+        nonlocal stderr_size, status_size, pending
         if machine:
-            # Dedicated channel: every line is GnuPG status, already bounded.
+            # Dedicated channel: bound both total status volume and line length.
+            status_size += len(chunk)
+            if status_size > MAX_STATUS:
+                raise WorkerError("status-limit")
             pending.extend(chunk)
             while b"\n" in pending:
                 line, _, rest = pending.partition(b"\n")
@@ -141,6 +146,7 @@ def run(command, payload, deadline, output_limit=MAX_OUTPUT, progress=None, stat
             poll.register(child.stderr, selectors.EVENT_READ, "diagnostic")
             if read_fd is not None:
                 status_stream = os.fdopen(read_fd, "rb", buffering=0)
+                read_fd = None
                 os.set_blocking(status_stream.fileno(), False)
                 poll.register(status_stream, selectors.EVENT_READ, "status")
             while poll.get_map():
@@ -151,6 +157,8 @@ def run(command, payload, deadline, output_limit=MAX_OUTPUT, progress=None, stat
                     if key.data == "input":
                         try:
                             sent += os.write(pipe.fileno(), memoryview(payload)[sent:sent + 8192])
+                        except BlockingIOError:
+                            continue
                         except BrokenPipeError:
                             sent = len(payload)
                         if sent >= len(payload):
@@ -158,8 +166,14 @@ def run(command, payload, deadline, output_limit=MAX_OUTPUT, progress=None, stat
                             pipe.close()
                             payload.clear()
                         continue
-                    chunk = os.read(pipe.fileno(), 8192)
+                    try:
+                        chunk = os.read(pipe.fileno(), 8192)
+                    except BlockingIOError:
+                        continue
                     if not chunk:
+                        if key.data == "status" and pending:
+                            status_line(pending.rstrip(b"\r"))
+                            pending.clear()
                         poll.unregister(pipe)
                         pipe.close()
                         continue
@@ -188,6 +202,8 @@ def run(command, payload, deadline, output_limit=MAX_OUTPUT, progress=None, stat
             pipe.close()
         if status_stream is not None:
             status_stream.close()
+        elif read_fd is not None:
+            os.close(read_fd)
         output.clear()
         pending.clear()
 
@@ -237,8 +253,13 @@ def main():
             agent_command = ["/usr/bin/gpgconf"]
             if "--homedir" in args:
                 index = args.index("--homedir")
-                os.makedirs(args[index + 1], mode=0o700, exist_ok=True)
-                agent_command += ["--homedir", args[index + 1]]
+                homedir = args[index + 1]
+                if not os.path.isabs(homedir):
+                    raise WorkerError("homedir")
+                os.makedirs(homedir, mode=0o700, exist_ok=True)
+                agent_command += ["--homedir", homedir]
+            elif any(arg.startswith("--homedir=") for arg in args):
+                raise WorkerError("invalid-command")
             agent = subprocess.run(agent_command + ["--launch", "gpg-agent"],
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, timeout=5)

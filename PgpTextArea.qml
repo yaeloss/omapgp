@@ -20,7 +20,7 @@ BorderSurface {
   property alias textArea: area
   property color foreground: Color.popups.text
   property color accent: Color.accent
-  property bool monospace: true
+  property string fontFamily: Style.font.family
   property int _revision: 0
   property string _lastText: ""
 
@@ -120,7 +120,7 @@ BorderSurface {
       selectionColor: Style.selectionFillFor(root.foreground, root.accent)
       selectedTextColor: root.foreground
       placeholderTextColor: Qt.darker(root.foreground, 1.6)
-      font.family: Style.font.family
+      font.family: root.fontFamily
       font.pixelSize: Style.font.body
       leftPadding: Style.spacing.controlPaddingX
       rightPadding: Style.spacing.controlPaddingX

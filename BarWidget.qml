@@ -16,19 +16,29 @@ BarWidget {
     ? panelLoader.item.popoutSwitchClosing === true
     : false
 
+  property bool _pendingOpen: false
+
   function open() {
-    if (panelLoader.item) panelLoader.item.open()
+    if (panelLoader.item) {
+      panelLoader.item.open()
+    } else {
+      _pendingOpen = true
+      panelLoader.active = true
+    }
   }
 
   function close() {
+    _pendingOpen = false
     if (panelLoader.item) panelLoader.item.close()
   }
 
   function toggle() {
     if (panelLoader.item) panelLoader.item.toggle()
+    else open()
   }
 
   function closeForPopoutSwitch() {
+    _pendingOpen = false
     if (panelLoader.item) panelLoader.item.closeForPopoutSwitch()
   }
 
@@ -48,11 +58,15 @@ BarWidget {
 
   Loader {
     id: panelLoader
-    active: true
+    active: false
     source: Qt.resolvedUrl("Panel.qml")
     visible: false
     onLoaded: {
       root.injectPanel()
+      if (root._pendingOpen) {
+        root._pendingOpen = false
+        item.open()
+      }
       Qt.callLater(root.injectPanel)
     }
   }

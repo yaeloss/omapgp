@@ -41,7 +41,7 @@ function context() {
   Object.defineProperty(c, "busy", {get:()=>c.gpg.running})
   c.root = c
   const context = vm.createContext(c)
-  for (const name of ["clearReadResult", "clearWriteResult", "cancelAction", "invalidateRead", "invalidateWrite", "runGpg", "encrypt", "signOnly", "decrypt", "copyPublicKey", "copyWriteOutput", "copyEditorText", "verifyKey"]) {
+  for (const name of ["clearReadResult", "clearWriteResult", "cancelAction", "invalidateRead", "invalidateWrite", "runGpg", "encrypt", "signOnly", "decrypt", "copyPublicKey", "copyFingerprint", "copyWriteOutput", "copyWriteSelection", "copyEditorText", "verifyKey"]) {
     vm.runInContext(extract(name), context)
   }
   return c
@@ -136,6 +136,21 @@ assert.equal(publicCopy.keysNotice, "")
 assert.equal(publicCopy.copyNotice, "")
 assert.equal(publicCopy.clipboard.calls.length, 1)
 
+const fprCopy = context()
+fprCopy.copyFingerprint(fprCopy.keys[0])
+assert.deepEqual(fprCopy.clipboard.calls, [[Model.formatFingerprint(FPR), false, "Copied the fingerprint for ."]])
+
+const selCopy = context()
+selCopy.copyWriteSelection("-----BEGIN PGP MESSAGE-----")
+assert.deepEqual(selCopy.clipboard.calls, [["-----BEGIN PGP MESSAGE-----", false, "Copied the selection."]])
+
+const unloadedSign = context()
+unloadedSign.keysLoaded = false
+unloadedSign.signer = FPR
+unloadedSign.signOnly()
+assert.equal(unloadedSign.gpg.running, false)
+assert.match(unloadedSign.writeError, /Load the keyring/)
+
 const BOB = "B".repeat(40)
 const secondKey = {fingerprint:BOB, canDecrypt:true}
 const selfCopy = context()
@@ -193,6 +208,14 @@ for (const [loaded, validity, expected] of [[false, "f", /Could not confirm/], [
   finishRefresh(loaded)
   assert.match(verification.keysNotice, expected)
 }
+
+const customVerify = context()
+customVerify.certKeys = [{fingerprint:"C".repeat(40)}, {fingerprint:"D".repeat(40)}]
+customVerify.certifierFingerprint = "D".repeat(40)
+customVerify.verifyUid = "Second UID <second@example.invalid>"
+customVerify.verifyKey(key)
+assert.equal(customVerify.sentArgs.at(-1), "=Second UID <second@example.invalid>")
+assert.ok(customVerify.sentArgs.includes("D".repeat(40)))
 
 // A bad gnupgHome fails closed before gpg can start.
 const badHome = context()

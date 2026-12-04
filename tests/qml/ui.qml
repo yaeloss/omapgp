@@ -132,10 +132,11 @@ ShellRoot {
     p.keys = [ownOne, ownTwo]
     check(p.selfKey === null && picker.options.length === 3, "multiple personal encryption keys require a choice")
     p.writeOutput = "old ciphertext"
+    picker.value = ownTwo.fingerprint
     picker.changed(ownTwo.fingerprint)
     check(p.selfKey === ownTwo && p.writeOutput === "", "changing the personal key clears generated output")
     p.keys = [ownOne]
-    check(p.selfKey === null, "an unavailable choice does not switch silently to another key")
+    check(p.selfKey === null && picker.value === "", "an unavailable choice does not switch silently and resets the picker display")
     p.writeOutput = "old ciphertext"
     input.text = "changed"
     check(p.writeOutput === "", "draft edit clears generated output")
@@ -208,7 +209,11 @@ ShellRoot {
     writeView.text = encrypted
     writeResult.selectAll()
     check(writeResult.enabled && writeResult.selectByMouse && writeResult.selectedText.length === encrypted.length,
-          "the encrypted result can be selected for native Copy")
+          "the encrypted result can be selected for guarded Copy")
+    writeView.copySelectionRequested("PARTIAL")
+    check(clipboard.calls.length === 1 && clipboard.calls[0].text === "PARTIAL" && !clipboard.calls[0].sensitive,
+          "selecting encrypted output routes through the UTF-8 guarded clipboard path")
+    clipboard.calls.pop().complete(true)
     p.writeOutputSensitive = true
     check(!writeResult.enabled && !writeResult.selectByMouse, "signed-only text cannot be selected into the primary clipboard")
     p.writeOutputSensitive = false
@@ -239,11 +244,21 @@ ShellRoot {
     clipboard.calls[2].complete(true)
 
     p.setMode("keys")
-    var contact = { fingerprint: "C".repeat(40), displayUid: "Contact <contact@example.invalid>", uid: "Contact <contact@example.invalid>" }
+    var contact = {
+      fingerprint: "C".repeat(40),
+      displayUid: "Contact <contact@example.invalid>",
+      uid: "Contact <contact@example.invalid>",
+      uids: [
+        { text: "Verified Primary <p@example.invalid>", displayText: "Verified Primary <p@example.invalid>", validity: "f", verified: true },
+        { text: "Contact <contact@example.invalid>", displayText: "Contact <contact@example.invalid>", validity: "-", verified: false }
+      ]
+    }
     var fingerprintInput = find(p, "pgpFingerprintInput")
     var confirm = find(p, "pgpConfirmFingerprint")
     p.keys = [contact]
     p.startVerification(contact)
+    check(p.verifyUid === "Contact <contact@example.invalid>" && p.verifyTargetUids.length === 2,
+          "multi-UID verification defaults to the first unverified identity")
     check(find(p, "pgpVerificationFingerprint").text.replace(/\s/g, "") === contact.fingerprint && !confirm.enabled,
           "the comparison shows the entire fingerprint and needs a personal certification key to save")
     p.keys = [contact, { fingerprint: "D".repeat(40), usable: true, canCertify: true }]
@@ -253,6 +268,16 @@ ShellRoot {
     check(p.fingerprintCheck === "match" && confirm.enabled, "a matching fingerprint can be confirmed")
     p.verifyTarget = null
     check(fingerprintInput.text === "", "closing the comparison clears the pasted fingerprint")
+
+    var keySearch = find(p, "pgpKeySearch")
+    keySearch.text = "DDDD"
+    check(p.filteredKeys.length === 1 && p.filteredKeys[0].fingerprint === "D".repeat(40),
+          "key filter narrows the list by fingerprint")
+    keySearch.text = ""
+    var clearer = find(p, "pgpClipboardClearer")
+    check(clearer && clearer.command.join(" ").indexOf("/usr/bin/timeout") !== -1 &&
+          clearer.command.join(" ").indexOf("/usr/bin/wl-paste --type text") !== -1,
+          "clipboard auto-clear bounds wl-paste with timeout and text MIME type")
 
     clipboard.clipboard.override = null
     input.text = "clipboard fixture"

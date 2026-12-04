@@ -47,6 +47,24 @@ assert.deepEqual(model.personalEncryptionKeys(keys).map(k => k.fingerprint), [AL
 assert.deepEqual(model.personalEncryptionKeys(model.parseKeys(pub, sec.replace("e:::+", "e:::#"))), [])
 assert.deepEqual(model.personalEncryptionKeys(model.parseKeys(pub, sec.replace("ssb:u", "ssb:e"))), [])
 assert.deepEqual(model.personalEncryptionKeys(model.parseKeys(pub, sec.replace("e:::+", "e:::D27600012401"))).map(k => k.fingerprint), [ALICE])
+// Offline primary key (#) with only an encryption subkey cannot sign.
+assert.deepEqual(model.signingKeys(model.parseKeys(pub, sec.replace("scESC:::+", "scESC:::#"))), [])
+// Disabled key keeps pub validity (u) with D cap; invalid key has validity i.
+const disabledKeys = model.parseKeys(pub.replace("scESC:::::ed25519", "scESCD:::::ed25519"), sec)
+const disabledAlice = model.findKey(disabledKeys, ALICE)
+assert.equal(disabledAlice.disabled, true)
+assert.equal(disabledAlice.usable, false)
+assert.equal(model.keyVerificationLabel(disabledAlice), "disabled")
+const invalidKeys = model.parseKeys(pub.replace("pub:u:255", "pub:i:255"), sec)
+assert.equal(model.findKey(invalidKeys, ALICE).usable, false)
+assert.equal(model.keyVerificationLabel(model.findKey(invalidKeys, ALICE)), "invalid")
+// Exportable and flagged certifications from a personal key are recognized.
+const flaggedPub = pub.replace("sub:-:255",
+  `sig:!::22:AB5368D1CED2B790:1792688723:::::10l,h::${ALICE}:::\nsub:-:255`)
+assert.equal(model.findKey(model.parseKeys(flaggedPub, sec), BOB).locallyVerified, true)
+const exportablePub = pub.replace("sub:-:255",
+  `sig:!::22:AB5368D1CED2B790:1792688723:::::13x::${ALICE}:::\nsub:-:255`)
+assert.equal(model.findKey(model.parseKeys(exportablePub, sec), BOB).locallyVerified, true)
 assert.equal(model.findKey(keys, "49B2F813C526592F"), bob)
 assert.equal(model.findKey(keys, ""), null)
 assert.equal(model.findKey([{fingerprint:"F".repeat(24) + ALICE}, ...keys], ALICE), keys[0])
@@ -80,6 +98,7 @@ assert.equal(model.expandHome("  ", "/home/u"), "")
 assert.equal(model.messageKind("x\n-----BEGIN PGP MESSAGE-----\n"), "message")
 assert.equal(model.messageKind("-----BEGIN PGP SIGNED MESSAGE-----"), "signed")
 assert.equal(model.messageKind("-----BEGIN PGP PUBLIC KEY BLOCK-----"), "public-key")
+assert.equal(model.messageKind("mentioning -----BEGIN PGP MESSAGE----- inline"), "unknown")
 assert.equal(model.messageKind(" \n"), "empty")
 assert.equal(model.inputTooLarge("a".repeat(model.MAX_INPUT_CHARS + 1)), true)
 
@@ -91,14 +110,18 @@ assert.match(model.verificationFailure({status:st(["ERROR keysig 83886179"])}), 
 assert.match(model.verificationFailure({status:st(["ERROR keyedit.sign-key 33554448"])}), /exact identity/)
 assert.match(model.verificationFailure({errorCode:"timeout", status:[]}), /timed out/)
 
-// Encrypted + signed by a key we don't have.
+// Encrypted + signed by a key we don't have: exit 2 from NO_PUBKEY must not emit a false truncation warning.
 let s = model.decryptSummary(st(["ENC_TO 072E6D017DF6C285 18 0", "BEGIN_DECRYPTION", "DECRYPTION_INFO 2 9 0", "PLAINTEXT 62 0 ", "NEWSIG",
-  `ERRSIG AB5368D1CED2B790 22 10 00 1792688723 9 ${ALICE}`, "NO_PUBKEY AB5368D1CED2B790", "DECRYPTION_OKAY", "GOODMDC", "END_DECRYPTION"]), 2)
+  `ERRSIG AB5368D1CED2B790 22 10 00 1792688723 9 ${ALICE}`, "NO_PUBKEY AB5368D1CED2B790", "DECRYPTION_OKAY", "GOODMDC", "END_DECRYPTION",
+  "FAILURE gpg-exit 33554433"]), 2)
 assert.equal(s.decrypted, true)
 assert.equal(s.error, "")
+assert.deepEqual(s.warnings, [])
 assert.equal(s.signatures[0].state, "missing-key")
 assert.equal(model.signatureTone(s.signatures[0]), "warn")
 assert.match(model.signatureText(s.signatures[0], []), /not imported/)
+assert.match(model.signatureMeta(s.signatures[0]), /^Signed \d{4}-\d{2}-\d{2}$/)
+assert.match(model.recipientSummary(["49B2F813C526592F", "0000000000000000"], keys), /Bob : Test.*hidden recipient/)
 
 // Good signature from a verified key.
 s = model.decryptSummary(st(["NEWSIG", "GOODSIG AB5368D1CED2B790 Alice Test <alice@example.invalid>",
@@ -127,11 +150,24 @@ let f = model.encryptFailure(st([`INV_RECP 10 ${BOB}`, "FAILURE encrypt 53"]))
 assert.deepEqual(f.untrusted, [BOB])
 f = model.encryptFailure(st([`INV_RECP 1 ${BOB}`]))
 assert.match(f.message, /unusable/)
+f = model.encryptFailure(st(["ERROR sign 83886179"]))
+assert.match(f.message, /passphrase prompt was cancelled/)
+s = model.decryptSummary(st(["ENC_TO 072E6D017DF6C285 18 0", "BEGIN_DECRYPTION", "ERROR pkdecrypt_failed 67108875", "DECRYPTION_FAILED"]), 2)
+assert.match(s.error, /unlock your private key with that passphrase/)
 
 let imp = model.importSummary(st([`IMPORT_OK 1 ${BOB}`, "IMPORT_RES 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0"]))
 assert.deepEqual(imp, { ok: true, fingerprints: [BOB], message: "1 key imported" })
 imp = model.importSummary(st(["IMPORT_RES 1 0 0 0 1 0 0 0 0 0 0 0 0 0 0"]))
 assert.equal(imp.message, "already in your keyring")
+// Secret key failed to import (index 13 = not_imported) when public key already exists.
+imp = model.importSummary(st(["IMPORT_RES 1 0 0 0 1 0 0 0 0 1 0 0 0 1 0", "ERROR import 83886179"]))
+assert.equal(imp.ok, false)
+assert.match(imp.message, /1 secret key not imported/)
+assert.match(imp.message, /cancelled/)
+// Secret key imported when public key already exists should not say "already in your keyring".
+imp = model.importSummary(st(["IMPORT_RES 1 0 0 0 1 0 0 0 0 1 1 0 0 0 0"]))
+assert.equal(imp.ok, true)
+assert.equal(imp.message, "1 secret key imported")
 imp = model.importSummary(st([]))
 assert.equal(imp.ok, false)
 
@@ -222,7 +258,10 @@ assert.equal(s.error, "")
 assert.match(s.warnings.join(" "), /extra data/)
 s = model.decryptSummary(st([]), 2)
 assert.match(s.error, /could not read/)
-s = model.decryptSummary(st(["NEWSIG", "BADSIG AB5368D1CED2B790 Alice"]), 2)
+s = model.decryptSummary(st(["NEWSIG", "BADSIG AB5368D1CED2B790 Alice", "FAILURE gpg-exit 33554433"]), 1)
+assert.equal(s.error, "")
+assert.deepEqual(s.warnings, [])
+s = model.decryptSummary(st(["NEWSIG", "BADSIG AB5368D1CED2B790 Alice", "FAILURE decrypt 33554433"]), 2)
 assert.equal(s.error, "")
 assert.match(s.warnings.join(" "), /exited with an error/)
 s = model.decryptSummary(st(["BEGIN_DECRYPTION", "DECRYPTION_OKAY", "GOODMDC"]), 2)

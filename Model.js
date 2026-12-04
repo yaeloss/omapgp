@@ -27,6 +27,7 @@ var MAX_INPUT_BYTES = 64 * 1024
 // so a huge paste can be rejected without measuring every code point first.
 var MAX_INPUT_CHARS = 64 * 1024
 var MAX_OUTPUT_BYTES = 256 * 1024
+var MAX_STATUS_BYTES = 128 * 1024
 
 function gpgArgs(homedir, extra) {
   var args = ["gpg"].concat(BASE_ARGS)
@@ -126,17 +127,18 @@ function parseKeys(publicColons, secretColons) {
   for (var s = 0; s < lines.length; s++) {
     var f = lines[s].split(":")
     if (f[0] === "sec") {
-      secretKey = { canDecrypt: false, canCertify: f[14] !== "#" && (f[11] || "").indexOf("c") !== -1 }
+      secretKey = { canDecrypt: false, canSignSecret: false, canCertify: f[14] !== "#" && (f[11] || "").indexOf("c") !== -1 }
       expectSecretFpr = true
     } else if (f[0] === "fpr" && expectSecretFpr) {
       secret[f[9]] = secretKey
       expectSecretFpr = false
     }
-    // Lowercase e describes this component. Uppercase E on sec can come
+    // Lowercase e/s describe this component. Uppercase E/S on pub/sec can come
     // from a different subkey, whose private material may be missing (#).
     if (secretKey && (f[0] === "sec" || f[0] === "ssb") && f[14] !== "#" &&
-        (f[11] || "").indexOf("e") !== -1 && ["r", "e", "i", "d"].indexOf(f[1]) === -1) {
-      secretKey.canDecrypt = true
+        ["r", "e", "i", "d"].indexOf(f[1]) === -1) {
+      if ((f[11] || "").indexOf("e") !== -1) secretKey.canDecrypt = true
+      if ((f[11] || "").indexOf("s") !== -1) secretKey.canSignSecret = true
     }
   }
 
@@ -161,10 +163,11 @@ function parseKeys(publicColons, secretColons) {
         expires: Number(fields[6]) || 0,
         canEncrypt: caps.indexOf("E") !== -1,
         canSign: caps.indexOf("S") !== -1,
-        disabled: caps.indexOf("D") !== -1,
+        disabled: caps.indexOf("D") !== -1 || fields[1] === "d",
         uids: [],
         hasSecret: false,
         canDecrypt: false,
+        canSignSecret: false,
         canCertify: false
       }
       keys.push(current)
@@ -174,6 +177,7 @@ function parseKeys(publicColons, secretColons) {
       var matchingSecret = secret[current.fingerprint]
       current.hasSecret = !!matchingSecret
       current.canDecrypt = !!matchingSecret && matchingSecret.canDecrypt
+      current.canSignSecret = !!matchingSecret && matchingSecret.canSignSecret
       current.canCertify = !!matchingSecret && matchingSecret.canCertify
       if (current.canCertify && isFingerprint(current.fingerprint)) certifiers[current.fingerprint] = current
       expectPrimaryFpr = false
@@ -184,7 +188,8 @@ function parseKeys(publicColons, secretColons) {
       currentUid = null
       var validity = fields[1] || "-"
       if (validity === "r") continue
-      currentUid = { text: unescapeColon(fields[9]), validity: validity, certifications: {} }
+      var uidText = unescapeColon(fields[9])
+      currentUid = { text: uidText, displayText: displayIdentity(uidText), validity: validity, certifications: {} }
       current.uids.push(currentUid)
     } else if (currentUid && (type === "sig" || type === "rev") && fields[1] === "!") {
       var issuer = fields[12]
@@ -195,7 +200,7 @@ function parseKeys(publicColons, secretColons) {
       var cert = currentUid.certifications[issuer] || { signed: 0, revoked: 0 }
       if (type === "rev" && /^30[lx](,|$)/.test(sigClass)) {
         cert.revoked = Math.max(cert.revoked, created)
-      } else if (type === "sig" && /^1[0-3]l$/.test(sigClass) && (!fields[6] || Number(fields[6]) > now)) {
+      } else if (type === "sig" && /^1[0-3][lx](,|$)/.test(sigClass) && (!fields[6] || Number(fields[6]) > now)) {
         cert.signed = Math.max(cert.signed, created)
       }
       currentUid.certifications[issuer] = cert
@@ -206,21 +211,27 @@ function parseKeys(publicColons, secretColons) {
   for (var k = 0; k < keys.length; k++) {
     var key = keys[k]
     if (!isFingerprint(key.fingerprint)) continue
-    var primary = key.uids.length > 0 ? key.uids[0].text : ""
+    var primaryObj = null
+    for (var p = 0; p < key.uids.length; p++) {
+      if (key.uids[p].validity !== "e") { primaryObj = key.uids[p]; break }
+    }
+    if (!primaryObj && key.uids.length > 0) primaryObj = key.uids[0]
+    var primary = primaryObj ? primaryObj.text : ""
     var parts = splitUid(primary)
     // Use the exact UID for certification and the sanitized form for display.
     key.uid = primary
     key.displayUid = displayIdentity(primary)
-    key.uidValidity = key.uids.length > 0 ? key.uids[0].validity : "-"
+    key.uidValidity = primaryObj ? primaryObj.validity : "-"
     key.name = parts.name || "(no name)"
     key.email = parts.email
     key.label = displayIdentity(parts.email ? key.name + " <" + key.email + ">" : key.name)
     key.revoked = key.validity === "r"
     key.expired = key.validity === "e"
-    key.usable = !key.revoked && !key.expired && !key.disabled
+    key.invalid = key.validity === "i"
+    key.usable = !key.revoked && !key.expired && !key.disabled && !key.invalid
     for (var u = 0; u < key.uids.length; u++) {
       var uid = key.uids[u]
-      // A good local certification from a personal key is evidence about this
+      // A good certification from a personal key is evidence about this
       // identity even if the certifier is not an ultimate trust anchor.
       uid.locallyVerified = key.usable && ["e", "i", "d"].indexOf(uid.validity) === -1 &&
         Object.keys(uid.certifications).some(function(fpr) {
@@ -229,10 +240,11 @@ function parseKeys(publicColons, secretColons) {
           return cert.signed > cert.revoked && certifier && !certifier.disabled &&
             ["r", "e", "i", "d"].indexOf(certifier.validity) === -1
         })
+      uid.verified = key.usable && (isTrustedValidity(uid.validity) || uid.locallyVerified)
       delete uid.certifications
     }
     var trustedByGpg = isTrustedValidity(key.uidValidity)
-    key.locallyVerified = !trustedByGpg && key.uids.length > 0 && key.uids[0].locallyVerified
+    key.locallyVerified = !trustedByGpg && !!primaryObj && primaryObj.locallyVerified
     key.verified = key.usable && (trustedByGpg || key.locallyVerified)
     result.push(key)
   }
@@ -248,6 +260,11 @@ function isTrustedValidity(validity) {
 }
 
 function keyVerificationLabel(key) {
+  if (!key) return "unverified"
+  if (key.revoked) return "revoked"
+  if (key.expired) return "expired"
+  if (key.disabled) return "disabled"
+  if (key.invalid) return "invalid"
   return key.locallyVerified ? "verified locally" : validityLabel(key.uidValidity)
 }
 
@@ -259,9 +276,26 @@ function validityLabel(validity) {
   case "n": return "not trusted"
   case "e": return "expired"
   case "r": return "revoked"
+  case "d": return "disabled"
   case "i": return "invalid"
   default: return "unverified"
   }
+}
+
+function formatDate(unixSeconds) {
+  var ts = Number(unixSeconds) || 0
+  if (!(ts > 0)) return ""
+  var d = new Date(ts * 1000)
+  if (isNaN(d.getTime())) return ""
+  var pad = function(n) { return n < 10 ? "0" + n : String(n) }
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate())
+}
+
+function keyExpiryLabel(key) {
+  if (!key || !(key.expires > 0)) return ""
+  var date = formatDate(key.expires)
+  if (!date) return ""
+  return key.expired ? "expired " + date : "expires " + date
 }
 
 function formatFingerprint(fpr) {
@@ -332,7 +366,7 @@ function personalEncryptionKeys(keys) {
 }
 
 function signingKeys(keys) {
-  return keys.filter(function(k) { return k.usable && k.canSign && k.hasSecret })
+  return keys.filter(function(k) { return k.usable && k.canSign && k.canSignSecret })
 }
 
 function certificationKeys(keys) {
@@ -343,11 +377,11 @@ function certificationKeys(keys) {
 
 function messageKind(text) {
   text = String(text || "")
-  if (text.indexOf("-----BEGIN PGP MESSAGE-----") !== -1) return "message"
-  if (text.indexOf("-----BEGIN PGP SIGNED MESSAGE-----") !== -1) return "signed"
-  if (text.indexOf("-----BEGIN PGP PUBLIC KEY BLOCK-----") !== -1) return "public-key"
-  if (text.indexOf("-----BEGIN PGP PRIVATE KEY BLOCK-----") !== -1) return "private-key"
-  if (text.indexOf("-----BEGIN PGP SIGNATURE-----") !== -1) return "detached-signature"
+  if (/^-----BEGIN PGP MESSAGE-----\r?$/m.test(text)) return "message"
+  if (/^-----BEGIN PGP SIGNED MESSAGE-----\r?$/m.test(text)) return "signed"
+  if (/^-----BEGIN PGP PUBLIC KEY BLOCK-----\r?$/m.test(text)) return "public-key"
+  if (/^-----BEGIN PGP PRIVATE KEY BLOCK-----\r?$/m.test(text)) return "private-key"
+  if (/^-----BEGIN PGP SIGNATURE-----\r?$/m.test(text)) return "detached-signature"
   return text.trim() === "" ? "empty" : "unknown"
 }
 
@@ -383,22 +417,35 @@ function workerFailure(result) {
   }
 }
 
+function gpgErrorMessage(status, context) {
+  var list = status || []
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].keyword !== "ERROR" && list[i].keyword !== "FAILURE") continue
+    // libgpg-error packs the source above the low 16 bits of the error code.
+    switch (Number(list[i].args[1]) & 0xffff) {
+    case 11: return "GnuPG could not unlock your private key with that passphrase. Try again."
+    case 16: case 27: case 37:
+      if (context === "verify") return "GnuPG could not find that exact identity on the contact’s key. Refresh Keys and try again."
+      break
+    case 17: case 54: case 125:
+      return context === "verify"
+        ? "GnuPG could not use your private primary key to certify this contact. Check that it is available and that your security key is connected if you use one."
+        : "GnuPG could not use your private key. Check that it is available and that your security key is connected if you use one."
+    case 85: case 86: return "GnuPG could not open its passphrase prompt. Check your pinentry configuration and try again."
+    case 99: case 198:
+      return context === "verify"
+        ? "The GnuPG passphrase prompt was cancelled. Try again to verify this contact."
+        : "The GnuPG passphrase prompt was cancelled."
+    }
+  }
+  return ""
+}
+
 function verificationFailure(result) {
   var workerError = workerFailure(result)
   if (workerError) return workerError
-  var status = result.status || []
-  for (var i = 0; i < status.length; i++) {
-    if (status[i].keyword !== "ERROR" && status[i].keyword !== "FAILURE") continue
-    // libgpg-error packs the source above the low 16 bits of the error code.
-    switch (Number(status[i].args[1]) & 0xffff) {
-    case 11: return "GnuPG could not unlock your private key with that passphrase. Try again."
-    case 16: case 27: case 37: return "GnuPG could not find that exact identity on the contact’s key. Refresh Keys and try again."
-    case 17: case 54: case 125: return "GnuPG could not use your private primary key to certify this contact. Check that it is available and that your security key is connected if you use one."
-    case 85: case 86: return "GnuPG could not open its passphrase prompt. Check your pinentry configuration and try again."
-    case 99: case 198: return "The GnuPG passphrase prompt was cancelled. Try again to verify this contact."
-    }
-  }
-  return "GnuPG could not certify this contact’s identity. Refresh Keys and try again."
+  return gpgErrorMessage(result.status, "verify") ||
+    "GnuPG could not certify this contact’s identity. Refresh Keys and try again."
 }
 
 function writeSucceeded(result, signed, encrypted) {
@@ -443,6 +490,7 @@ function decryptSummary(status, exitCode) {
     noSecretKey: false,
     integrityOk: false,
     failed: false,
+    nonExitFailure: false,
     gpgError: false,
     plaintextIncomplete: false,
     recipients: [],
@@ -498,7 +546,10 @@ function decryptSummary(status, exitCode) {
     case "NODATA": s.error = "No PGP data found in the text."; break
     case "UNEXPECTED": s.error = "The PGP data is malformed."; break
     case "BADARMOR": s.error = "The PGP armor is damaged."; break
-    case "FAILURE": s.failed = true; break
+    case "FAILURE":
+      s.failed = true
+      if (a[0] !== "gpg-exit") s.nonExitFailure = true
+      break
     case "ERROR":
       if (st.rest.indexOf("decryption.early_plaintext") === 0 ||
           st.rest.indexOf("proc_pkt") === 0) s.plaintextIncomplete = true
@@ -519,20 +570,49 @@ function decryptSummary(status, exitCode) {
     s.error = "Integrity check failed; the message may have been altered."
   }
   if (!s.error && s.decryptFailed)
-    s.error = s.noSecretKey ? "None of your secret keys can decrypt this message." : "Decryption failed or was cancelled."
+    s.error = s.noSecretKey ? "None of your secret keys can decrypt this message."
+      : (gpgErrorMessage(status, "decrypt") || "Decryption failed or was cancelled.")
   if (!s.error && !s.encrypted && s.signatures.length === 0 && exitCode !== 0)
     s.error = "gpg could not read this text."
   // gpg can exit abnormally after emitting usable text, for example when extra
   // data follows a valid block. Report it rather than a silent success, but
-  // keep text that was genuinely decrypted or signed visible.
+  // keep text that was genuinely decrypted or signed visible. Expected non-zero
+  // exits from a missing/bad/expired signature are already reported on the
+  // signature line unless GnuPG also raised a processing error.
   var usable = s.decrypted || s.signatures.length > 0
+  var hasSignatureProblem = s.signatures.some(function(item) { return item.state !== "good" })
   if (!s.error && !s.decryptFailed && !usable && (s.failed || exitCode !== 0))
     s.error = "GnuPG reported an error while processing this text."
   if (s.plaintextIncomplete) s.warnings.push("The text contained extra data that GnuPG could not process and did not show.")
   else if (s.gpgError && !s.error) s.warnings.push("GnuPG reported an error; part of the message may be missing.")
-  else if (exitCode !== 0 && !s.error && !s.decryptFailed)
+  else if ((exitCode !== 0 || s.nonExitFailure) && !s.error && !s.decryptFailed && (s.nonExitFailure || !hasSignatureProblem))
     s.warnings.push("GnuPG exited with an error after showing this text; part of the message may be missing.")
   return s
+}
+
+function recipientSummary(recipients, keys) {
+  var list = recipients || []
+  if (list.length === 0) return ""
+  var seen = {}
+  var names = []
+  for (var i = 0; i < list.length; i++) {
+    var id = String(list[i] || "").toUpperCase()
+    if (!id || seen[id]) continue
+    seen[id] = true
+    if (/^0+$/.test(id)) {
+      names.push("a hidden recipient")
+      continue
+    }
+    var key = findKey(keys || [], id)
+    names.push(key ? keyLabel(key) + " (" + shortFingerprint(key.fingerprint) + ")" : "key " + shortFingerprint(id))
+  }
+  return names.join(", ")
+}
+
+function signatureMeta(sig) {
+  if (!sig || !(sig.created > 0)) return ""
+  var date = formatDate(sig.created)
+  return date ? "Signed " + date : ""
 }
 
 function signatureText(sig, keys) {
@@ -588,7 +668,7 @@ function encryptFailure(status) {
     return { untrusted: [], message: "A recipient key is unusable (expired, revoked, or cannot encrypt)." }
   }
   if (noSigner) return { untrusted: [], message: "The signing key is unusable." }
-  return { untrusted: [], message: "gpg could not complete the operation or it was cancelled." }
+  return { untrusted: [], message: gpgErrorMessage(status, "sign") || "gpg could not complete the operation or it was cancelled." }
 }
 
 function importSummary(status) {
@@ -600,20 +680,28 @@ function importSummary(status) {
       fingerprints.push(st.args[1])
     if (st.keyword === "IMPORT_RES") {
       var n = st.args.map(Number)
-      res = { considered: n[0] || 0, imported: n[2] || 0, unchanged: n[4] || 0,
+      res = { considered: n[0] || 0, noUserId: n[1] || 0, imported: n[2] || 0, unchanged: n[4] || 0,
               newUids: n[5] || 0, newSubkeys: n[6] || 0, newSigs: n[7] || 0, revocations: n[8] || 0,
-              secretRead: n[9] || 0, secretImported: n[10] || 0, secretUnchanged: n[11] || 0, notImported: n[12] || 0 }
+              secretRead: n[9] || 0, secretImported: n[10] || 0, secretUnchanged: n[11] || 0,
+              skippedNew: n[12] || 0, notImported: n[13] || 0, skippedV3: n[14] || 0 }
     }
   }
-  if (!res || res.considered === 0) return { ok: false, fingerprints: [], message: "No keys found in the text." }
+  if (!res || res.considered === 0) return { ok: false, fingerprints: [], message: gpgErrorMessage(status, "import") || "No keys found in the text." }
   var parts = []
   if (res.imported) parts.push(res.imported + (res.imported === 1 ? " key imported" : " keys imported"))
   if (res.secretImported) parts.push(res.secretImported + " secret " + (res.secretImported === 1 ? "key" : "keys") + " imported")
   var updates = res.newUids + res.newSubkeys + res.newSigs + res.revocations
   if (updates) parts.push(updates + (updates === 1 ? " update" : " updates") + " to existing keys")
-  if (res.unchanged && !res.imported && !updates) parts.push("already in your keyring")
-  if (res.notImported) parts.push(res.notImported + " not imported")
-  return { ok: res.notImported < res.considered, fingerprints: fingerprints, message: parts.join(", ") || "Nothing changed" }
+  if (res.unchanged && !res.imported && !res.secretImported && !updates && !res.notImported) parts.push("already in your keyring")
+  if (res.notImported) parts.push(res.notImported + " secret " + (res.notImported === 1 ? "key" : "keys") + " not imported")
+  if (res.noUserId) parts.push(res.noUserId + " missing user ID")
+  if (res.skippedNew) parts.push(res.skippedNew + " skipped")
+  if (res.skippedV3) parts.push(res.skippedV3 + " unsupported v3 " + (res.skippedV3 === 1 ? "key" : "keys") + " skipped")
+  var failed = res.notImported + res.noUserId + res.skippedNew + res.skippedV3
+  var ok = res.notImported === 0 && failed < res.considered
+  var gpgError = !ok ? gpgErrorMessage(status, "import") : ""
+  var detail = parts.join(", ") || "Nothing changed"
+  return { ok: ok, fingerprints: fingerprints, message: gpgError ? detail + ". " + gpgError : detail }
 }
 
 function hasStatus(status, keyword) {
@@ -627,6 +715,7 @@ if (typeof module !== "undefined") {
     MAX_INPUT_CHARS: MAX_INPUT_CHARS,
     MAX_INPUT_BYTES: MAX_INPUT_BYTES,
     MAX_OUTPUT_BYTES: MAX_OUTPUT_BYTES,
+    MAX_STATUS_BYTES: MAX_STATUS_BYTES,
     gpgArgs: gpgArgs,
     expandHome: expandHome,
     listKeysArgs: listKeysArgs,
@@ -641,6 +730,8 @@ if (typeof module !== "undefined") {
     parseKeys: parseKeys,
     validityLabel: validityLabel,
     keyVerificationLabel: keyVerificationLabel,
+    formatDate: formatDate,
+    keyExpiryLabel: keyExpiryLabel,
     formatFingerprint: formatFingerprint,
     compareFingerprint: compareFingerprint,
     shortFingerprint: shortFingerprint,
@@ -654,12 +745,15 @@ if (typeof module !== "undefined") {
     inputTooLarge: inputTooLarge,
     utf8Length: utf8Length,
     workerFailure: workerFailure,
+    gpgErrorMessage: gpgErrorMessage,
     verificationFailure: verificationFailure,
     writeSucceeded: writeSucceeded,
     parseStatusLine: parseStatusLine,
     parseStatus: parseStatus,
     decryptSummary: decryptSummary,
+    recipientSummary: recipientSummary,
     signatureText: signatureText,
+    signatureMeta: signatureMeta,
     signatureTone: signatureTone,
     signatureIdentity: signatureIdentity,
     isVerifiedUid: isVerifiedUid,
