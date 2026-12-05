@@ -74,6 +74,10 @@ ShellRoot {
     var readInputCheck = find(p, "pgpReadInput")
     check(!input.textArea.selectByMouse && importInput && !importInput.textArea.selectByMouse && readInputCheck && !readInputCheck.textArea.selectByMouse,
           "editors disable Qt selectByMouse so mouse drags cannot publish drafts or private keys to PRIMARY selection")
+    input.text = "select all fixture"
+    input.selectAllText()
+    check(input.selectedText() === "select all fixture", "selectAllText selects the full draft locally via area.select")
+    input.clear()
     check(label.textFormat === TextEdit.PlainText, "output remains plain text")
     output.text = "fixture"
     output.clear()

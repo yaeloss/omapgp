@@ -52,7 +52,7 @@ BorderSurface {
           onTriggered: root.copySelectionRequested(area.selectedText)
         }
         Controls.MenuItem { text: "Copy all"; onTriggered: root.copyAllRequested() }
-        Controls.MenuItem { text: "Select all"; onTriggered: area.selectAll() }
+        Controls.MenuItem { text: "Select all"; onTriggered: area.select(0, area.length) }
       }
 
       Keys.onPressed: function(event) {
@@ -61,6 +61,9 @@ BorderSurface {
             if (area.selectedText !== "") root.copySelectionRequested(area.selectedText)
             else root.copyAllRequested()
           }
+          event.accepted = true
+        } else if (event.matches(StandardKey.SelectAll)) {
+          area.select(0, area.length)
           event.accepted = true
         }
       }

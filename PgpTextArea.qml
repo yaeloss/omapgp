@@ -42,6 +42,7 @@ BorderSurface {
     Qt.callLater(function() { root.inputRejected(message) })
   }
   function focusEditor() { area.forceActiveFocus() }
+  function selectAllText() { area.select(0, area.length) }
   function selectedText() {
     return area.selectionStart === area.selectionEnd ? ""
       : area.getText(area.selectionStart, area.selectionEnd)
@@ -152,7 +153,7 @@ BorderSurface {
           onTriggered: root.copySelection(true)
         }
         Controls.MenuItem { text: "Paste"; enabled: !area.readOnly; onTriggered: root.pasteClipboard(false) }
-        Controls.MenuItem { text: "Select all"; onTriggered: area.selectAll() }
+        Controls.MenuItem { text: "Select all"; onTriggered: root.selectAllText() }
       }
 
       MouseArea {
@@ -212,6 +213,9 @@ BorderSurface {
           event.accepted = true
         } else if (event.matches(StandardKey.Paste)) {
           root.pasteClipboard(false)
+          event.accepted = true
+        } else if (event.matches(StandardKey.SelectAll)) {
+          root.selectAllText()
           event.accepted = true
         } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
           var next = area.nextItemInFocusChain(event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))

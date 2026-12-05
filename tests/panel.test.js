@@ -243,4 +243,8 @@ for (const name of ["Recipients", "Signer", "EncryptToSelf", "SelfKeyFingerprint
 assert.match(source, /onRecipientsChanged:\s*\{[^}]*allowUnverified\s*=\s*false/)
 assert.match(source, /onKeysChanged:\s*\{[^}]*allowUnverified\s*=\s*false/)
 assert.match(source, /onTextChanged:\s*\{\s*root\.allowUnverified\s*=\s*false;\s*root\.invalidateWrite\(\)\s*\}/)
+const editorSource = fs.readFileSync(require("node:path").join(__dirname, "..", "PgpTextArea.qml"), "utf8")
+assert.match(editorSource, /selectByMouse:\s*false/)
+assert.ok(!/\.selectAll\s*\(/.test(editorSource), "editor must not invoke Qt selectAll() which mirrors to PRIMARY selection")
+assert.match(editorSource, /event\.matches\(StandardKey\.SelectAll\)/)
 console.log("panel request/copy regression tests passed")

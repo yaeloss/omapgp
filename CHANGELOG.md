@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.8
+
+omaPGP 0.1.8 routes Select All inside editors through local range selection so
+Ctrl+A and the context menu never publish drafts or private keys to Wayland's
+PRIMARY selection.
+
+### What changed
+
+- **Local Select All.** Intercepted `StandardKey.SelectAll` (`Ctrl+A`) and the
+  context menu's “Select all” item in `PgpTextArea` (and `PgpTextView`) to call
+  `area.select(0, area.length)` instead of Qt's `selectAll()`, keeping the
+  selection local without publishing to Wayland's PRIMARY clipboard.
+
+### Update on Omarchy
+
+```sh
+omarchy plugin update io.github.yaeloss.omapgp
+```
+
 ## 0.1.7
 
 omaPGP 0.1.7 prevents mouse selection inside draft and key-import editors from
