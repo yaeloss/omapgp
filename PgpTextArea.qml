@@ -114,7 +114,10 @@ BorderSurface {
       id: area
       textFormat: TextEdit.PlainText
       wrapMode: TextEdit.Wrap
-      selectByMouse: true
+      // Keep Qt's built-in mouse selection off so dragging across drafts or
+      // pasted private keys never publishes to Wayland's PRIMARY clipboard.
+      selectByMouse: false
+      selectByKeyboard: true
       persistentSelection: true
       inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
       color: root.foreground
@@ -154,12 +157,48 @@ BorderSurface {
 
       MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.MiddleButton
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        cursorShape: Qt.IBeamCursor
+        property int dragAnchor: 0
+        property bool dragging: false
         onPressed: function(mouse) {
           mouse.accepted = true
-          if (root.readOnly) return
-          area.cursorPosition = area.positionAt(mouse.x, mouse.y)
-          root.pasteClipboard(true)
+          area.forceActiveFocus()
+          var pos = area.positionAt(mouse.x, mouse.y)
+          if (mouse.button === Qt.MiddleButton) {
+            if (root.readOnly) return
+            area.cursorPosition = pos
+            root.pasteClipboard(true)
+            return
+          }
+          if (mouse.modifiers & Qt.ShiftModifier) {
+            var anchor = area.selectionStart !== area.selectionEnd
+              ? (area.cursorPosition === area.selectionStart ? area.selectionEnd : area.selectionStart)
+              : area.cursorPosition
+            dragAnchor = anchor
+            area.select(anchor, pos)
+          } else {
+            dragAnchor = pos
+            area.cursorPosition = pos
+          }
+          dragging = true
+        }
+        onPositionChanged: function(mouse) {
+          if (!dragging || !(mouse.buttons & Qt.LeftButton)) return
+          area.select(dragAnchor, area.positionAt(mouse.x, mouse.y))
+        }
+        onReleased: dragging = false
+        onCanceled: dragging = false
+        onDoubleClicked: function(mouse) {
+          if (mouse.button !== Qt.LeftButton) return
+          var pos = area.positionAt(mouse.x, mouse.y)
+          var text = area.text
+          var start = pos
+          var end = pos
+          while (start > 0 && /[\w\-]/.test(text.charAt(start - 1))) start--
+          while (end < text.length && /[\w\-]/.test(text.charAt(end))) end++
+          dragAnchor = start
+          area.select(start, end)
         }
       }
 

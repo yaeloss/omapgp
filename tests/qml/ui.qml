@@ -70,6 +70,10 @@ ShellRoot {
     if (!input || !output) { Qt.exit(1); return }
     var label = find(output, "plainTextOutput")
     check(label && label.readOnly && !label.enabled && !label.selectByMouse, "sensitive output cannot be selected into the primary clipboard")
+    var importInput = find(p, "pgpImportInput")
+    var readInputCheck = find(p, "pgpReadInput")
+    check(!input.textArea.selectByMouse && importInput && !importInput.textArea.selectByMouse && readInputCheck && !readInputCheck.textArea.selectByMouse,
+          "editors disable Qt selectByMouse so mouse drags cannot publish drafts or private keys to PRIMARY selection")
     check(label.textFormat === TextEdit.PlainText, "output remains plain text")
     output.text = "fixture"
     output.clear()

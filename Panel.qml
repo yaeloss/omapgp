@@ -1518,6 +1518,7 @@ Panel {
 
             PgpTextArea {
               id: importInput
+              objectName: "pgpImportInput"
               fontFamily: root.fontFamily
               onCopyRequested: function(text, cut, completed) { root.copyEditorText(text, cut, completed) }
               enabled: !root.busy

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.7
+
+omaPGP 0.1.7 prevents mouse selection inside draft and key-import editors from
+publishing to Wayland's PRIMARY selection clipboard.
+
+### What changed
+
+- **No PRIMARY selection leak in editors.** Disabled Qt's built-in
+  `selectByMouse` on `PgpTextArea` (used by Read, Write, and Keys → Import) and
+  handled pointer cursor placement, drag selection, Shift+click, and
+  double-click selection directly in QML without writing to Wayland's PRIMARY
+  selection. Explicit Copy and Cut continue to use the guarded, expiring
+  `wl-copy --foreground --sensitive` path.
+
+### Update on Omarchy
+
+```sh
+omarchy plugin update io.github.yaeloss.omapgp
+```
+
 ## 0.1.6
 
 omaPGP 0.1.6 addresses marketplace review findings around unverified-recipient
