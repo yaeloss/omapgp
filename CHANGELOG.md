@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.1.6
+
+omaPGP 0.1.6 addresses marketplace review findings around unverified-recipient
+consent, worker cancellation cleanup, atomic clipboard expiry, and Qt 6.12
+compatibility.
+
+### What changed
+
+- **One-shot unverified-recipient consent.** Confirmation for unverified
+  recipients now sits right above **Encrypt**, resets automatically whenever the
+  draft, recipients, or keyring change, and is consumed when encryption starts so
+  a later message always requires fresh consent.
+- **Reliable cancellation cleanup.** Cancelled and timed-out workers now get a
+  graceful `SIGTERM` teardown window in `GpgProcess` before forced destruction,
+  and `gpg-worker.py` binds child lifetime with Linux `PR_SET_PDEATHSIG(SIGKILL)`
+  so `gpg` cannot survive as an orphan even if the worker is hard-killed.
+- **Race-free Wayland clipboard expiry.** Expiring sensitive copies now hold
+  their own selection via `wl-copy --foreground` and stop that foreground
+  process on timeout, withdrawing only omaPGP’s selection offer instead of
+  running a separate read-then-`wl-copy --clear` check.
+- **Qt 6.12 compatibility.** Qualified all `Color.*` references as
+  `Commons.Color.*` across QML views.
+
+### Update on Omarchy
+
+```sh
+omarchy plugin update io.github.yaeloss.omapgp
+```
+
 ## 0.1.5
 
 omaPGP 0.1.5 hardens GnuPG status and clipboard cleanup bounds, fixes several

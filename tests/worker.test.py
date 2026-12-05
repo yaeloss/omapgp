@@ -98,6 +98,54 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "timeout")
         self.assertIsNotNone(children[0].poll())
 
+    def test_sigkill_worker_does_not_orphan_child(self):
+        # Even if the worker is hard-killed before its finally block runs,
+        # PR_SET_PDEATHSIG ensures the Linux kernel kills the child immediately.
+        with tempfile.TemporaryDirectory(prefix="omapgp-pdeath-") as tmp:
+            pid_file = Path(tmp) / "child.pid"
+            child_code = (
+                "import os, pathlib, sys, time; "
+                "pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
+                "time.sleep(60)"
+            )
+            driver = (
+                "import importlib.util, sys, time; "
+                "spec = importlib.util.spec_from_file_location('w', sys.argv[1]); "
+                "w = importlib.util.module_from_spec(spec); "
+                "spec.loader.exec_module(w); "
+                "w.run([sys.executable, '-I', '-B', '-c', sys.argv[2], sys.argv[3]], "
+                "bytearray(), time.monotonic() + 60)"
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", driver,
+                 str(ROOT / "gpg-worker.py"), child_code, str(pid_file)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                deadline = time.monotonic() + 5
+                while not pid_file.exists() or not pid_file.read_text().strip():
+                    if proc.poll() is not None:
+                        self.fail(proc.stderr.read().decode("utf-8", errors="replace"))
+                    self.assertLess(time.monotonic(), deadline, "child did not start")
+                    time.sleep(0.02)
+                child_pid = int(pid_file.read_text().strip())
+                proc.kill()
+                proc.wait(timeout=5)
+                deadline = time.monotonic() + 2
+                alive = True
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(child_pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    time.sleep(0.02)
+                self.assertFalse(alive, f"child {child_pid} survived worker SIGKILL")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                proc.stderr.close()
+
     def test_oversized_stdin_does_not_reach_gpg(self):
         with tempfile.TemporaryDirectory(prefix="omapgp-worker-") as home:
             p = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "gpg-worker.py"),

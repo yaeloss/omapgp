@@ -26,16 +26,27 @@ Item {
     return true
   }
 
+  function _retire(run, stop) {
+    if (!run || run.retiring) return
+    run.retiring = true
+    run.payload = ""
+    if (stop && !run.exited) {
+      // Let SIGTERM reach the worker so it can kill and reap gpg's session;
+      // fall back to forced teardown if it does not exit promptly.
+      run.running = false
+      run.retireTimer.restart()
+    } else {
+      run.destroy()
+    }
+  }
+
   function cancel() {
     deadline.stop()
     startupDeadline.stop()
     var run = _active
     _active = null
     _callback = null
-    if (!run) return
-    run.payload = ""
-    run.running = false
-    run.destroy()
+    _retire(run, true)
   }
 
   function _finish(run, failure) {
@@ -66,9 +77,7 @@ Item {
     startupDeadline.stop()
     _callback = null
     _active = null
-    run.payload = ""
-    if (failure) run.running = false
-    run.destroy()
+    _retire(run, !!failure)
     if (cb) cb(result)
   }
 
@@ -91,27 +100,44 @@ Item {
       property bool exited: false
       property bool drained: false
       property bool hasStarted: false
+      property bool retiring: false
       property alias output: collector
+      property Timer retireTimer: Timer {
+        interval: 80
+        onTriggered: run.destroy()
+      }
       stdinEnabled: true
       onStarted: {
         hasStarted = true
+        if (run.retiring) {
+          payload = ""
+          stdinEnabled = false
+          running = false
+          return
+        }
         write(payload)
         payload = ""
         stdinEnabled = false
       }
       onExited: {
         run.exited = true
+        if (run.retiring) {
+          retireTimer.stop()
+          run.destroy()
+          return
+        }
         Qt.callLater(function() { root._finish(run, "") })
       }
       stdout: StdioCollector {
         id: collector
         onStreamFinished: {
+          if (run.retiring) return
           run.drained = true
           Qt.callLater(function() { root._finish(run, "") })
         }
       }
       stderr: SplitParser {
-        onRead: function(line) { if (line === "PINENTRY_LAUNCHED") root.pinentryLaunched() }
+        onRead: function(line) { if (!run.retiring && line === "PINENTRY_LAUNCHED") root.pinentryLaunched() }
       }
     }
   }

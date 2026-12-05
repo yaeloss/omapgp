@@ -217,6 +217,19 @@ customVerify.verifyKey(key)
 assert.equal(customVerify.sentArgs.at(-1), "=Second UID <second@example.invalid>")
 assert.ok(customVerify.sentArgs.includes("D".repeat(40)))
 
+// Unverified-recipient consent is one-shot and consumed when encrypt() runs.
+const oneShot = context()
+oneShot.unverifiedRecipients = [oneShot.keys[0]]
+oneShot.allowUnverified = true
+oneShot.encrypt()
+assert.equal(oneShot.gpg.running, true)
+assert.equal(oneShot.allowUnverified, false, "consent is consumed immediately for that request")
+oneShot.complete(encryption)
+assert.notEqual(oneShot.writeOutput, "")
+oneShot.encrypt()
+assert.equal(oneShot.gpg.running, false, "a second encrypt requires fresh confirmation")
+assert.match(oneShot.writeError, /Confirm the unverified recipients/)
+
 // A bad gnupgHome fails closed before gpg can start.
 const badHome = context()
 badHome.homedirError = "relative"
@@ -225,6 +238,9 @@ assert.equal(badHome.gpg.running, false)
 assert.match(badHome.writeError, /absolute path/)
 
 for (const name of ["Recipients", "Signer", "EncryptToSelf", "SelfKeyFingerprint", "AllowUnverified", "Keys"]) {
-  assert.match(source, new RegExp("on" + name + "Changed: invalidateWrite\\(\\)"))
+  assert.match(source, new RegExp("on" + name + "Changed: .*invalidateWrite\\(\\)"))
 }
+assert.match(source, /onRecipientsChanged:\s*\{[^}]*allowUnverified\s*=\s*false/)
+assert.match(source, /onKeysChanged:\s*\{[^}]*allowUnverified\s*=\s*false/)
+assert.match(source, /onTextChanged:\s*\{\s*root\.allowUnverified\s*=\s*false;\s*root\.invalidateWrite\(\)\s*\}/)
 console.log("panel request/copy regression tests passed")

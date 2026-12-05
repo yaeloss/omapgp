@@ -96,12 +96,12 @@ Panel {
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
   Component.onCompleted: _ready = true
-  onRecipientsChanged: invalidateWrite()
+  onRecipientsChanged: { allowUnverified = false; invalidateWrite() }
   onSignerChanged: invalidateWrite()
   onEncryptToSelfChanged: invalidateWrite()
   onSelfKeyFingerprintChanged: invalidateWrite()
   onAllowUnverifiedChanged: invalidateWrite()
-  onKeysChanged: invalidateWrite()
+  onKeysChanged: { allowUnverified = false; invalidateWrite() }
   onSelfKeyChanged: if (selfKeyPicker) selfKeyPicker.value = root.selfKey ? root.selfKey.fingerprint : ""
   onCertKeysChanged: {
     if (certifierFingerprint && !Model.findKey(certKeys, certifierFingerprint)) certifierFingerprint = ""
@@ -388,7 +388,7 @@ Panel {
       if (key.locallyVerified || (key.canDecrypt && !key.verified)) needsTrustOverride = true
     }
     if (unverifiedRecipients.length > 0 && !allowUnverified) {
-      writeError = "Confirm the unverified recipients below, or verify them under Keys."
+      writeError = "Confirm the unverified recipients above, or verify them under Keys."
       return
     }
     if (encryptToSelf && !selfKey && (selfKeys.length > 0 || selfKeyFingerprint)) {
@@ -401,10 +401,14 @@ Panel {
       if (to.indexOf(selfKey.fingerprint) === -1) to.push(selfKey.fingerprint)
       if (!selfKey.verified) needsTrustOverride = true
     }
+    // Consume one-message unverified-recipient consent before snapshotting
+    // _writeRevision so the next message or retry requires fresh confirmation.
+    var confirmedUnverified = allowUnverified
+    if (allowUnverified) allowUnverified = false
     // Every recipient has been checked above. A personal key or a locally
     // certified contact can need a trust override for this request alone.
     var request = { revision: _writeRevision, signer: signer, recipients: to,
-                    allowUnverified: allowUnverified || needsTrustOverride }
+                    allowUnverified: confirmedUnverified || needsTrustOverride }
     var args = Model.encryptArgs(root.homedir, request)
     runGpg(args, writeInput.text, function(r) {
       if (request.revision !== root._writeRevision) return
@@ -583,9 +587,9 @@ Panel {
     id: keyList
   }
 
-  // Clipboard writes go through wl-copy's stdin. Decrypted text, drafts and
-  // pasted keys are marked sensitive and cleared after a delay if the clipboard
-  // still holds them.
+  // Clipboard writes go through wl-copy's stdin. Expiring sensitive copies run
+  // wl-copy in the foreground so stopping that process withdraws only our own
+  // Wayland selection offer and can never clear a replacement selection.
   Item {
     id: clipboard
     objectName: "pgpClipboard"
@@ -593,7 +597,19 @@ Panel {
     // The UI harness supplies a writer so it can test completion without Wayland.
     property var override: null
     property var pendingCopy: null
-    property string pendingHash: ""
+    property var pendingOwner: null
+    property var activeOwner: null
+    property var lastWriterCommand: []
+    property int _copySeq: 0
+
+    Component.onDestruction: {
+      clearTimer.stop()
+      copyDeadline.stop()
+      retireOwner(activeOwner)
+      activeOwner = null
+      retireOwner(pendingOwner)
+      pendingOwner = null
+    }
 
     function detachCopy() {
       if (!pendingCopy) return
@@ -602,22 +618,46 @@ Panel {
       pendingCopy.notice = ""
     }
 
+    function retireOwner(owner) {
+      if (!owner || owner.retiring) return
+      owner.retiring = true
+      owner.payload = ""
+      if (owner.running) {
+        owner.running = false
+        owner.retireTimer.restart()
+      } else if (typeof owner.destroy === "function") {
+        owner.destroy()
+      }
+    }
+
     function copy(text, sensitive, notice, completed) {
       if (text === "" || pendingCopy || copyProc.running || checkCopyProc.running) return false
-      var request = { hash: Qt.md5(text), sensitive: sensitive, written: false, notice: notice, completed: completed || null }
+      var seq = ++_copySeq
+      var expiring = sensitive && root.copyClearSeconds > 0
+      var request = { seq: seq, hash: Qt.md5(text), sensitive: sensitive, expiring: expiring, notice: notice, completed: completed || null }
       pendingCopy = request
       if (override) {
         override(text, sensitive, function(success) {
-          if (clipboard.pendingCopy === request) clipboard.finish(success)
+          if (clipboard.pendingCopy && clipboard.pendingCopy.seq === seq) clipboard.finish(success)
         })
         return true
       }
-      copyProc.payload = text
       // MIME detection can classify armored PGP as binary. Offer it as text
       // so editors and chat inputs can paste it like any other text.
-      copyProc.command = sensitive
+      if (expiring) {
+        var fgCmd = ["/usr/bin/wl-copy", "--foreground", "--type", "text/plain;charset=utf-8", "--sensitive"]
+        lastWriterCommand = fgCmd
+        pendingOwner = ownerComponent.createObject(clipboard, { command: fgCmd, payload: text, seq: seq })
+        copyDeadline.restart()
+        pendingOwner.running = true
+        return true
+      }
+      var cmd = sensitive
         ? ["/usr/bin/wl-copy", "--type", "text/plain;charset=utf-8", "--sensitive"]
         : ["/usr/bin/wl-copy", "--type", "text/plain;charset=utf-8"]
+      lastWriterCommand = cmd
+      copyProc.payload = text
+      copyProc.command = cmd
       copyProc.stdinEnabled = true
       copyDeadline.restart()
       copyProc.running = true
@@ -626,7 +666,6 @@ Panel {
 
     function verifyCopy() {
       if (!pendingCopy) return
-      pendingCopy.written = true
       checkCopyProc.expectedHash = pendingCopy.hash
       checkCopyProc.stdinEnabled = true
       checkCopyProc.running = true
@@ -635,18 +674,26 @@ Panel {
     function finish(success, failure) {
       var request = pendingCopy
       if (!request) return
+      var owner = pendingOwner
       pendingCopy = null
+      pendingOwner = null
       copyDeadline.stop()
       copyProc.payload = ""
       checkCopyProc.expectedHash = ""
-      if (success || request.written) {
+      if (success) {
         clearTimer.stop()
-        pendingHash = ""
-        if (request.sensitive && root.copyClearSeconds > 0) {
-          pendingHash = request.hash
+        if (activeOwner && activeOwner !== owner) {
+          var previous = activeOwner
+          activeOwner = null
+          retireOwner(previous)
+        }
+        if (owner) {
+          activeOwner = owner
           clearTimer.interval = root.copyClearSeconds * 1000
           clearTimer.restart()
         }
+      } else if (owner) {
+        retireOwner(owner)
       }
       if (!request.notice) return
       if (!success) {
@@ -662,9 +709,9 @@ Panel {
       id: copyDeadline
       interval: 5000
       onTriggered: {
-        clipboard.finish(false)
         if (copyProc.running) copyProc.running = false
         if (checkCopyProc.running) checkCopyProc.running = false
+        clipboard.finish(false)
       }
     }
 
@@ -683,11 +730,54 @@ Panel {
       }
     }
 
+    Component {
+      id: ownerComponent
+      Process {
+        id: owner
+        objectName: "pgpSensitiveClipboardOwner"
+        property string payload: ""
+        property int seq: 0
+        property bool retiring: false
+        property Timer retireTimer: Timer {
+          interval: 80
+          onTriggered: owner.destroy()
+        }
+        stdinEnabled: true
+        onStarted: {
+          if (owner.retiring) {
+            payload = ""
+            stdinEnabled = false
+            running = false
+            return
+          }
+          write(payload)
+          payload = ""
+          stdinEnabled = false
+          if (clipboard.pendingCopy && clipboard.pendingCopy.seq === owner.seq) clipboard.verifyCopy()
+        }
+        onExited: {
+          retireTimer.stop()
+          if (clipboard.activeOwner === owner) {
+            clipboard.activeOwner = null
+            clearTimer.stop()
+          }
+          if (clipboard.pendingOwner === owner) {
+            clipboard.pendingOwner = null
+          }
+          if (clipboard.pendingCopy && clipboard.pendingCopy.seq === owner.seq) {
+            if (checkCopyProc.running) checkCopyProc.running = false
+            clipboard.finish(false)
+          }
+          owner.destroy()
+        }
+      }
+    }
+
     Process {
       id: checkCopyProc
       property string expectedHash: ""
       command: ["/usr/bin/bash", "-o", "pipefail", "-c",
-                "IFS= read -r want && have=$(/usr/bin/timeout 3 /usr/bin/wl-paste --type text --no-newline | /usr/bin/md5sum) && [[ ${have%% *} == \"$want\" ]]"]
+                "IFS= read -r want || exit 1; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do have=$(/usr/bin/timeout 2 /usr/bin/wl-paste --type text --no-newline 2>/dev/null | /usr/bin/md5sum) && [[ ${have%% *} == \"$want\" ]] && exit 0; /usr/bin/sleep 0.05; done; exit 1"]
       onStarted: {
         write(expectedHash + "\n")
         expectedHash = ""
@@ -702,25 +792,9 @@ Panel {
       id: clearTimer
       repeat: false
       onTriggered: {
-        if (clearProc.running) clearProc.running = false
-        clearProc.hash = clipboard.pendingHash
-        clipboard.pendingHash = ""
-        clearProc.stdinEnabled = true
-        clearProc.running = true
-      }
-    }
-
-    // Compares hashes so a clipboard the user has since replaced is left alone.
-    Process {
-      id: clearProc
-      objectName: "pgpClipboardClearer"
-      property string hash: ""
-      command: ["/usr/bin/bash", "-o", "pipefail", "-c",
-                "IFS= read -r want && have=$(/usr/bin/timeout 3 /usr/bin/wl-paste --type text --no-newline 2>/dev/null | /usr/bin/md5sum) && [[ ${have%% *} == \"$want\" ]] && /usr/bin/wl-copy --clear; exit 0"]
-      onStarted: {
-        write(hash + "\n")
-        hash = ""
-        stdinEnabled = false
+        var owner = clipboard.activeOwner
+        clipboard.activeOwner = null
+        clipboard.retireOwner(owner)
       }
     }
   }
@@ -1064,6 +1138,21 @@ Panel {
               text: "No personal encryption key is available. Import your own key pair under Keys to keep a readable copy."
             }
 
+            PgpTextArea {
+              id: writeInput
+              objectName: "pgpWriteInput"
+              fontFamily: root.fontFamily
+              onCopyRequested: function(text, cut, completed) { root.copyEditorText(text, cut, completed) }
+              onCopyWithoutSelectionRequested: root.copyActiveOutput(false)
+              enabled: !root.busy
+              width: parent.width
+              height: Style.space(140)
+              placeholderText: "Write your message. Ctrl+Enter encrypts it"
+              onSubmitRequested: root.encrypt()
+              onTextChanged: { root.allowUnverified = false; root.invalidateWrite() }
+              onInputRejected: function(message) { root.writeError = message }
+            }
+
             Column {
               width: parent.width
               spacing: Style.spacing.sm
@@ -1088,21 +1177,6 @@ Panel {
               }
             }
 
-            PgpTextArea {
-              id: writeInput
-              objectName: "pgpWriteInput"
-              fontFamily: root.fontFamily
-              onCopyRequested: function(text, cut, completed) { root.copyEditorText(text, cut, completed) }
-              onCopyWithoutSelectionRequested: root.copyActiveOutput(false)
-              enabled: !root.busy
-              width: parent.width
-              height: Style.space(140)
-              placeholderText: "Write your message. Ctrl+Enter encrypts it"
-              onSubmitRequested: root.encrypt()
-              onTextChanged: root.invalidateWrite()
-              onInputRejected: function(message) { root.writeError = message }
-            }
-
             Row {
               spacing: Style.spacing.md
               ActionButton {
@@ -1121,7 +1195,7 @@ Panel {
               }
               ActionButton {
                 text: "Clear"
-                onClicked: { writeInput.clear(); writeOutputArea.clear(); root.clearWriteResult(); writeInput.focusEditor() }
+                onClicked: { root.allowUnverified = false; writeInput.clear(); writeOutputArea.clear(); root.clearWriteResult(); writeInput.focusEditor() }
               }
             }
 
@@ -1408,9 +1482,9 @@ Panel {
                   spacing: Style.spacing.sm
 
                   ActionButton {
-                    visible: !keyRow.modelData.hasSecret && keyRow.modelData.usable &&
-                             ((keyRow.modelData.uids && keyRow.modelData.uids.some(function(u) { return !u.verified && u.validity !== "e" })) ||
-                              (!keyRow.modelData.verified && keyRow.modelData.uid !== ""))
+                    visible: !keyRow.modelData.hasSecret && !!keyRow.modelData.usable &&
+                             ((!!keyRow.modelData.uids && keyRow.modelData.uids.some(function(u) { return !u.verified && u.validity !== "e" })) ||
+                              (!keyRow.modelData.verified && !!keyRow.modelData.uid))
                     text: "Verify…"
                     tooltipText: "Compare the full fingerprint with this contact"
                     onClicked: root.startVerification(keyRow.modelData)

@@ -4,6 +4,7 @@
 The shell receives one bounded JSON result and a PINENTRY_LAUNCHED event.
 Resource isolation is not a sandbox against other same-user processes.
 """
+import ctypes
 import json
 import os
 import resource
@@ -20,6 +21,12 @@ MAX_STATUS = 128 * 1024
 MAX_LINE = 16 * 1024
 TIMEOUT = 120
 MEMORY_LIMIT = 256 * 1024 * 1024
+PR_SET_PDEATHSIG = 1
+
+try:
+    _LIBC = ctypes.CDLL(None, use_errno=True)
+except OSError:
+    _LIBC = None
 
 # Options that would move GnuPG's machine-readable status lines next to (or
 # into) its human-readable diagnostics. The worker owns that channel instead.
@@ -84,10 +91,19 @@ def run(command, payload, deadline, output_limit=MAX_OUTPUT, progress=None, stat
         # Quick certification ends option parsing before the fingerprint and UID.
         end_of_options = command.index("--") if "--" in command else len(command)
         command[end_of_options:end_of_options] = ["--status-fd", str(write_fd)]
+    parent_pid = os.getpid()
+
+    def bind_child_lifetime():
+        if _LIBC is not None and hasattr(_LIBC, "prctl"):
+            _LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+            if os.getppid() != parent_pid:
+                os._exit(1)
+
     try:
         child = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, start_new_session=True,
+            preexec_fn=bind_child_lifetime,
             pass_fds=() if write_fd is None else (write_fd,))
     except BaseException:
         if read_fd is not None:

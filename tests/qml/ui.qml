@@ -138,8 +138,15 @@ ShellRoot {
     p.keys = [ownOne]
     check(p.selfKey === null && picker.value === "", "an unavailable choice does not switch silently and resets the picker display")
     p.writeOutput = "old ciphertext"
+    p.allowUnverified = true
     input.text = "changed"
-    check(p.writeOutput === "", "draft edit clears generated output")
+    check(p.writeOutput === "" && !p.allowUnverified, "draft edit clears generated output and unverified-recipient consent")
+    p.allowUnverified = true
+    p.recipients = [recipient.fingerprint]
+    check(!p.allowUnverified, "changing recipients resets unverified-recipient consent")
+    p.allowUnverified = true
+    p.keys = [ownOne, recipient]
+    check(!p.allowUnverified, "refreshing keys resets unverified-recipient consent")
     // Editor copy never reaches the control's built-in clipboard action.
     var clipboard = stubClipboard(p)
     input.text = "selection fixture"
@@ -274,18 +281,16 @@ ShellRoot {
     check(p.filteredKeys.length === 1 && p.filteredKeys[0].fingerprint === "D".repeat(40),
           "key filter narrows the list by fingerprint")
     keySearch.text = ""
-    var clearer = find(p, "pgpClipboardClearer")
-    check(clearer && clearer.command.join(" ").indexOf("/usr/bin/timeout") !== -1 &&
-          clearer.command.join(" ").indexOf("/usr/bin/wl-paste --type text") !== -1,
-          "clipboard auto-clear bounds wl-paste with timeout and text MIME type")
+    check(find(p, "pgpClipboardClearer") === null,
+          "clipboard expiry uses Wayland selection ownership instead of a separate wl-copy --clear command")
 
     clipboard.clipboard.override = null
     input.text = "clipboard fixture"
     input.textArea.select(0, 9)
     input.copySelection(true)
-    var writer = find(p, "pgpClipboardWriter")
-    check(writer.command.indexOf("text/plain;charset=utf-8") !== -1 && writer.command.indexOf("--sensitive") !== -1,
-          "the actual clipboard command offers UTF-8 text with the sensitive hint")
+    var cmd = clipboard.clipboard.lastWriterCommand
+    check(cmd.indexOf("--foreground") !== -1 && cmd.indexOf("text/plain;charset=utf-8") !== -1 && cmd.indexOf("--sensitive") !== -1,
+          "expiring sensitive copies hold a foreground UTF-8 Wayland selection with the sensitive hint")
     waitForClipboardFailure.start()
   }
 }
