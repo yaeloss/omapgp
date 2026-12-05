@@ -24,6 +24,7 @@ BorderSurface {
   property string fontFamily: Style.font.family
   property int _revision: 0
   property string _lastText: ""
+  property int _selAnchor: 0
 
   readonly property bool editorFocused: area.activeFocus
   readonly property bool _hot: hover.hovered
@@ -42,7 +43,63 @@ BorderSurface {
     Qt.callLater(function() { root.inputRejected(message) })
   }
   function focusEditor() { area.forceActiveFocus() }
-  function selectAllText() { area.select(0, area.length) }
+  function selectAllText() { _selAnchor = 0; area.select(0, area.length) }
+  function _selectTo(pos) {
+    var clamped = Math.max(0, Math.min(area.length, pos))
+    var anchor = area.selectionStart === area.selectionEnd ? area.cursorPosition : _selAnchor
+    _selAnchor = anchor
+    area.select(anchor, clamped)
+  }
+  function _prevWordPos(pos) {
+    var t = area.text
+    var i = Math.max(0, Math.min(t.length, pos))
+    while (i > 0 && /\s/.test(t.charAt(i - 1))) i--
+    while (i > 0 && !/\s/.test(t.charAt(i - 1))) i--
+    return i
+  }
+  function _nextWordPos(pos) {
+    var t = area.text
+    var i = Math.max(0, Math.min(t.length, pos))
+    while (i < t.length && !/\s/.test(t.charAt(i))) i++
+    while (i < t.length && /\s/.test(t.charAt(i))) i++
+    return i
+  }
+  function _lineStartPos(pos) {
+    var idx = area.text.lastIndexOf("\n", Math.max(0, pos - 1))
+    return idx === -1 ? 0 : idx + 1
+  }
+  function _lineEndPos(pos) {
+    var idx = area.text.indexOf("\n", pos)
+    return idx === -1 ? area.length : idx
+  }
+  function _verticalPos(pos, deltaY) {
+    var rect = area.positionToRectangle(pos)
+    return area.positionAt(rect.x, Math.max(0, rect.y + deltaY))
+  }
+  function _handleLocalSelectionKey(event) {
+    if (event.matches(StandardKey.SelectAll)) { selectAllText(); return true }
+    if (event.matches(StandardKey.SelectPreviousChar)) { _selectTo(area.cursorPosition - 1); return true }
+    if (event.matches(StandardKey.SelectNextChar)) { _selectTo(area.cursorPosition + 1); return true }
+    if (event.matches(StandardKey.SelectPreviousWord)) { _selectTo(_prevWordPos(area.cursorPosition)); return true }
+    if (event.matches(StandardKey.SelectNextWord)) { _selectTo(_nextWordPos(area.cursorPosition)); return true }
+    if (event.matches(StandardKey.SelectStartOfLine)) { _selectTo(_lineStartPos(area.cursorPosition)); return true }
+    if (event.matches(StandardKey.SelectEndOfLine)) { _selectTo(_lineEndPos(area.cursorPosition)); return true }
+    if (event.matches(StandardKey.SelectStartOfDocument)) { _selectTo(0); return true }
+    if (event.matches(StandardKey.SelectEndOfDocument)) { _selectTo(area.length); return true }
+    if (event.matches(StandardKey.SelectPreviousLine)) {
+      var rUp = area.positionToRectangle(area.cursorPosition)
+      _selectTo(_verticalPos(area.cursorPosition, -Math.max(1, rUp.height / 2)))
+      return true
+    }
+    if (event.matches(StandardKey.SelectNextLine)) {
+      var rDown = area.positionToRectangle(area.cursorPosition)
+      _selectTo(_verticalPos(area.cursorPosition, Math.max(1, rDown.height * 1.5)))
+      return true
+    }
+    if (event.matches(StandardKey.SelectPreviousPage)) { _selectTo(_verticalPos(area.cursorPosition, -Math.max(1, scroll.height))); return true }
+    if (event.matches(StandardKey.SelectNextPage)) { _selectTo(_verticalPos(area.cursorPosition, Math.max(1, scroll.height))); return true }
+    return false
+  }
   function selectedText() {
     return area.selectionStart === area.selectionEnd ? ""
       : area.getText(area.selectionStart, area.selectionEnd)
@@ -115,10 +172,10 @@ BorderSurface {
       id: area
       textFormat: TextEdit.PlainText
       wrapMode: TextEdit.Wrap
-      // Keep Qt's built-in mouse selection off so dragging across drafts or
-      // pasted private keys never publishes to Wayland's PRIMARY clipboard.
+      // Keep Qt's built-in mouse and keyboard selection off so selecting drafts
+      // or pasted private keys never publishes to Wayland's PRIMARY clipboard.
       selectByMouse: false
-      selectByKeyboard: true
+      selectByKeyboard: false
       persistentSelection: true
       inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
       color: root.foreground
@@ -174,18 +231,21 @@ BorderSurface {
           }
           if (mouse.modifiers & Qt.ShiftModifier) {
             var anchor = area.selectionStart !== area.selectionEnd
-              ? (area.cursorPosition === area.selectionStart ? area.selectionEnd : area.selectionStart)
+              ? root._selAnchor
               : area.cursorPosition
             dragAnchor = anchor
+            root._selAnchor = anchor
             area.select(anchor, pos)
           } else {
             dragAnchor = pos
+            root._selAnchor = pos
             area.cursorPosition = pos
           }
           dragging = true
         }
         onPositionChanged: function(mouse) {
           if (!dragging || !(mouse.buttons & Qt.LeftButton)) return
+          root._selAnchor = dragAnchor
           area.select(dragAnchor, area.positionAt(mouse.x, mouse.y))
         }
         onReleased: dragging = false
@@ -199,6 +259,7 @@ BorderSurface {
           while (start > 0 && /[\w\-]/.test(text.charAt(start - 1))) start--
           while (end < text.length && /[\w\-]/.test(text.charAt(end))) end++
           dragAnchor = start
+          root._selAnchor = start
           area.select(start, end)
         }
       }
@@ -214,8 +275,7 @@ BorderSurface {
         } else if (event.matches(StandardKey.Paste)) {
           root.pasteClipboard(false)
           event.accepted = true
-        } else if (event.matches(StandardKey.SelectAll)) {
-          root.selectAllText()
+        } else if (root._handleLocalSelectionKey(event)) {
           event.accepted = true
         } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
           var next = area.nextItemInFocusChain(event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))

@@ -45,10 +45,11 @@ For exact limits and configuration behavior, see [README.md](README.md#resource-
   this plugin's control. The worker suppresses its own core dumps only.
 - Clipboard hints are advisory. Other applications can read copied text, and
   clipboard managers may ignore the hint. Expiry cannot retract a saved copy.
-- Built-in Qt mouse selection (`selectByMouse`) is disabled in `PgpTextArea` so
-  dragging across drafts or pasted private keys does not mirror text to the
-  Wayland PRIMARY selection. Explicit Copy and Cut still use the guarded
-  sensitive clipboard path (`wl-copy --foreground --sensitive`).
+- Built-in Qt mouse and keyboard selection (`selectByMouse`, `selectByKeyboard`)
+  are disabled in `PgpTextArea`; pointer and keyboard selections are handled
+  locally via range selection so drafts and pasted private keys are never
+  mirrored to the Wayland PRIMARY selection. Explicit Copy and Cut use the
+  guarded sensitive clipboard path (`wl-copy --foreground --sensitive`).
 - Pasting a private key does not remove copies already made by other programs
   or add a passphrase to an unprotected key. Importing keys intentionally changes
   the selected GnuPG keyring; cancelling is not a rollback of completed imports.

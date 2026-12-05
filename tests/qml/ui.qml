@@ -72,11 +72,16 @@ ShellRoot {
     check(label && label.readOnly && !label.enabled && !label.selectByMouse, "sensitive output cannot be selected into the primary clipboard")
     var importInput = find(p, "pgpImportInput")
     var readInputCheck = find(p, "pgpReadInput")
-    check(!input.textArea.selectByMouse && importInput && !importInput.textArea.selectByMouse && readInputCheck && !readInputCheck.textArea.selectByMouse,
-          "editors disable Qt selectByMouse so mouse drags cannot publish drafts or private keys to PRIMARY selection")
+    check(!input.textArea.selectByMouse && !input.textArea.selectByKeyboard &&
+          importInput && !importInput.textArea.selectByMouse && !importInput.textArea.selectByKeyboard &&
+          readInputCheck && !readInputCheck.textArea.selectByMouse && !readInputCheck.textArea.selectByKeyboard,
+          "editors disable Qt selectByMouse and selectByKeyboard so selections cannot publish drafts or private keys to PRIMARY selection")
     input.text = "select all fixture"
     input.selectAllText()
     check(input.selectedText() === "select all fixture", "selectAllText selects the full draft locally via area.select")
+    input.textArea.cursorPosition = 7
+    input._selectTo(10)
+    check(input.selectedText() === "all", "local keyboard selection extends selection without Qt native selection")
     input.clear()
     check(label.textFormat === TextEdit.PlainText, "output remains plain text")
     output.text = "fixture"

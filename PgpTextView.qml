@@ -29,9 +29,10 @@ BorderSurface {
       text: root.text
       textFormat: TextEdit.PlainText
       readOnly: true
-      // Mouse selection can publish the primary selection on Wayland.
+      // Mouse/keyboard selection can publish the primary selection on Wayland.
       enabled: root.selectable
       selectByMouse: root.selectable
+      selectByKeyboard: root.selectable
       persistentSelection: root.selectable
       wrapMode: TextEdit.Wrap
       color: Commons.Color.popups.text

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.9
+
+omaPGP 0.1.9 disables Qt's native keyboard selection inside editors and handles
+keyboard selection shortcuts locally so Shift+arrow/Home/End/Page selections
+never publish drafts or private keys to Wayland's PRIMARY clipboard.
+
+### What changed
+
+- **Local keyboard selection.** Set `selectByKeyboard: false` alongside
+  `selectByMouse: false` on `PgpTextArea` (and gated `selectByKeyboard` on
+  `PgpTextView`) and handled all keyboard selection shortcuts (`Shift+Arrow`,
+  `Ctrl+Shift+Arrow`, `Shift+Home/End`, `Ctrl+Shift+Home/End`,
+  `Shift+PageUp/PageDown`, `Ctrl+A`) locally via `area.select(...)`.
+
+### Update on Omarchy
+
+```sh
+omarchy plugin update io.github.yaeloss.omapgp
+```
+
 ## 0.1.8
 
 omaPGP 0.1.8 routes Select All inside editors through local range selection so
